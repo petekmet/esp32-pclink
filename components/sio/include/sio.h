@@ -1,0 +1,50 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "driver/gpio.h"
+
+typedef struct {
+    gpio_num_t tx;    // to SIO DATA IN
+    gpio_num_t rx;    // from SIO DATA OUT
+    gpio_num_t cmd;   // SIO COMMAND, active low
+    gpio_num_t proc;  // PROCEED, held released
+    gpio_num_t intr;  // INTERRUPT, held released
+    gpio_num_t cki;   // CLOCK IN, held released
+    gpio_num_t led;   // activity LED, active low, or GPIO_NUM_NC
+} sio_pins_t;
+
+typedef struct {
+    uint8_t device;
+    uint8_t command;
+    uint8_t aux1;
+    uint8_t aux2;
+} sio_cmd_t;
+
+// Called for every valid command frame, after COMMAND has gone high again.
+// The handler must answer with sio_ack()/sio_nak() and what follows.
+typedef void (*sio_handler_t)(const sio_cmd_t *cmd);
+
+void sio_init(const sio_pins_t *pins);
+
+// Runs forever: waits for command frames and passes those for `device` to `handler`.
+void sio_run(uint8_t device, sio_handler_t handler);
+
+void sio_ack(void);
+void sio_nak(void);
+void sio_complete(void);
+void sio_error(void);
+
+// Data frame sent to the Atari: data bytes followed by the checksum.
+void sio_send_frame(const uint8_t *data, size_t len);
+
+// Data frame from the Atari. Returns true when all bytes and a matching checksum arrived.
+bool sio_recv_frame(uint8_t *data, size_t len);
+
+// ACK/NAK for a received data frame.
+void sio_data_ack(void);
+void sio_data_nak(void);
+
+// The POKEY divisor index the Atari should use for high speed (standard speed here).
+uint8_t sio_speed_index(void);

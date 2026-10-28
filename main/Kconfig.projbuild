@@ -1,0 +1,42 @@
+menu "PCLINK board pins"
+    comment "Defaults match the atari-franken FujiNet board (ESP32 WROVER)"
+
+    config PCL_PIN_SIO_TX
+        int "SIO DATA IN (ESP TX, UART2)"
+        default 27
+    config PCL_PIN_SIO_RX
+        int "SIO DATA OUT (ESP RX, UART2)"
+        default 33
+    config PCL_PIN_SIO_CMD
+        int "SIO COMMAND"
+        default 18
+    config PCL_PIN_SIO_PROC
+        int "SIO PROCEED (held idle)"
+        default 22
+    config PCL_PIN_SIO_INT
+        int "SIO INTERRUPT (held idle)"
+        default 26
+    config PCL_PIN_SIO_CKI
+        int "SIO CLOCK IN (held idle)"
+        default 21
+
+    config PCL_PIN_SD_MISO
+        int "SD MISO"
+        default 2
+    config PCL_PIN_SD_MOSI
+        int "SD MOSI"
+        default 15
+    config PCL_PIN_SD_SCK
+        int "SD SCK"
+        default 14
+    config PCL_PIN_SD_CS
+        int "SD CS"
+        default 13
+
+    config PCL_PIN_LED_SIO
+        int "SIO activity LED (active low)"
+        default 4
+    config PCL_PIN_LED_SD
+        int "SD mounted LED (active low)"
+        default 23
+endmenu
