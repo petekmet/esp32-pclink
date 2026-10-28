@@ -59,5 +59,5 @@ and card detect (GPIO 12, a strapping pin) are not used.
 ## Test plan
 
 1. Flash, open the monitor, and check the log shows the card mounted and `PCL1: is /sd`.
-2. On the Atari, load SpartaDOS X with the PCLINK driver, then `DIR PCL1:`.
+2. On the Atari, power the board first, load `PCLINK.SYS` (`DEVICE PCLINK` in CONFIG.SYS), then `DIR PCLA:` (SDX names units by letter, so unit 1 is `PCLA:`).
 3. Copy a file from and to `PCL1:`, then `MD`, `CD`, `RD`, `REN`, `DEL`, and protect/unprotect.
