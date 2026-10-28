@@ -47,6 +47,26 @@ static void card_task(void *arg)
     }
 }
 
+// Prints SIO line activity once a second, to tell wiring faults from protocol ones
+static void line_task(void *arg)
+{
+    uint32_t last = 0;
+    for (;;) {
+        uint32_t edges;
+        size_t rx;
+        int cmd, data;
+        sio_line_stats(&edges, &rx, &cmd, &data);
+        ESP_LOGI(TAG, "lines: COMMAND edges %lu (+%lu), RX pending %u, COMMAND=%d DATA OUT=%d",
+                 (unsigned long)edges, (unsigned long)(edges - last), (unsigned)rx, cmd, data);
+        last = edges;
+        int64_t busy;
+        const char *t = sio_busy_trace(&busy);
+        if (t)
+            ESP_LOGW(TAG, "handler busy for %lld ms:%s", (long long)(busy / 1000), t);
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
 static void sio_task(void *arg)
 {
     sio_run(PCLINK_CDEVIC, pclink_handle);
@@ -79,6 +99,7 @@ void app_main(void)
     };
     sio_init(&sio);
 
+    xTaskCreatePinnedToCore(line_task, "lines", 3072, NULL, 3, NULL, 0);
     xTaskCreatePinnedToCore(card_task, "card", 4096, NULL, 5, NULL, 0);
     // SIO has hard response deadlines, so it gets the other core and a higher priority
     xTaskCreatePinnedToCore(sio_task, "sio", 8192, NULL, 10, NULL, 1);

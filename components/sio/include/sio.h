@@ -46,5 +46,15 @@ bool sio_recv_frame(uint8_t *data, size_t len);
 void sio_data_ack(void);
 void sio_data_nak(void);
 
+// Line diagnostics: COMMAND falling edges seen so far, bytes waiting in the RX buffer,
+// and the current levels of COMMAND and DATA OUT.
+void sio_line_stats(uint32_t *cmd_edges, size_t *rx_pending, int *cmd_level, int *rx_level);
+
+// Adds a timestamped marker to the current command's trace (printed after the reply).
+void sio_trace(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+// The trace of a command still being handled, or NULL when idle.
+const char *sio_busy_trace(int64_t *busy_us);
+
 // The POKEY divisor index the Atari should use for high speed (standard speed here).
 uint8_t sio_speed_index(void);

@@ -12,7 +12,8 @@
  * under the terms of the GNU General Public License version 2.
  *
  * Changes from RespeQt: Qt and the SioWorker are replaced by the sio component,
- * paths are resolved without chdir()/getcwd() (the ESP VFS has neither, and FatFs
+ * directories are listed through FatFs directly (one stat() per entry rescans
+ * the directory, far too slow for SIO deadlines), paths are resolved without chdir()/getcwd() (the ESP VFS has neither, and FatFs
  * is built without relative paths), and the protect bit maps to the FAT read-only
  * attribute. File names are upper case, as FAT is case-insensitive anyway.
  */
@@ -20,7 +21,6 @@
 #include "pclink.h"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,11 +117,24 @@ typedef struct
     PARBUF parbuf;           /* PCLink parameter buffer */
 } DEVICE;
 
+/* A directory entry with its stat data, read in one go (see sdcard_readdir) */
+typedef struct
+{
+    char d_name[256];
+    struct stat st;
+} pcl_dirent_t;
+
+typedef struct
+{
+    sdcard_dir_t *dir;
+    pcl_dirent_t ent;
+} PCLDIR;
+
 typedef struct
 {
     union {
         FILE *file;
-        DIR *dir;
+        PCLDIR *dir;
     } fps;
 
     DIRENTRY *dir_cache; /* used only for directories */
@@ -199,10 +212,45 @@ static int pcl_stat(const char *path, struct stat *sb)
     return 0;
 }
 
-static DIR *pcl_opendir(const char *path)
+static PCLDIR *pcl_opendir(const char *path)
 {
-    char buf[PCL_PATH];
-    return opendir(vfs_path(path, buf));
+    PCLDIR *d = calloc(1, sizeof(*d));
+    if (d == NULL)
+        return NULL;
+    d->dir = sdcard_opendir(path);
+    if (d->dir == NULL) {
+        free(d);
+        return NULL;
+    }
+    return d;
+}
+
+static pcl_dirent_t *pcl_readdir(PCLDIR *d)
+{
+    sdcard_entry_t e;
+
+    if (!sdcard_readdir(d->dir, &e))
+        return NULL;
+
+    strlcpy(d->ent.d_name, e.name, sizeof(d->ent.d_name));
+    memset(&d->ent.st, 0, sizeof(d->ent.st));
+    d->ent.st.st_mode = (e.is_dir ? S_IFDIR : S_IFREG) | S_IRWXU | S_IRWXG | S_IRWXO;
+    if (e.readonly)
+        d->ent.st.st_mode &= ~(S_IWUSR | S_IWGRP | S_IWOTH);
+    d->ent.st.st_size = e.size;
+    d->ent.st.st_mtime = e.mtime;
+    return &d->ent;
+}
+
+static void pcl_rewinddir(PCLDIR *d)
+{
+    sdcard_rewinddir(d->dir);
+}
+
+static void pcl_closedir(PCLDIR *d)
+{
+    sdcard_closedir(d->dir);
+    free(d);
 }
 
 /*************************************************************************/
@@ -555,12 +603,8 @@ static int validate_dos_name(char *fname)
  * returns 0 when eveything is OK, 1 otherwise
  *************************************************************************/
 
-static int check_dos_name(char *newpath, struct dirent *dp, struct stat *sb)
+static int check_dos_name(char *newpath, pcl_dirent_t *dp, struct stat *sb)
 {
-    char temp_fspec[PCL_PATH], fname[256];
-
-    strlcpy(fname, dp->d_name, sizeof(fname));
-
     if (is_fname_encoded(dp->d_name)) {
         memmove(dp->d_name, (dp->d_name) + 1, strlen(dp->d_name) + 1);
     }
@@ -568,12 +612,8 @@ static int check_dos_name(char *newpath, struct dirent *dp, struct stat *sb)
     if (validate_dos_name(dp->d_name))
         return 1;
 
-    /* stat() the file (fetches the length) */
-    if (snprintf(temp_fspec, sizeof(temp_fspec), "%s/%s", newpath, fname) >= (int) sizeof(temp_fspec))
-        return 1;
-
-    if (pcl_stat(temp_fspec, sb))
-        return 1;
+    /* the entry already carries what stat() would return */
+    memcpy(sb, &dp->st, sizeof(*sb));
 
     if (!S_ISREG(sb->st_mode) && !S_ISDIR(sb->st_mode))
         return 1;
@@ -593,7 +633,7 @@ static void fps_close(int i)
 {
     if (iodesc[i].fps.file != NULL) {
         if (iodesc[i].fpmode & 0x10)
-            closedir(iodesc[i].fps.dir);
+            pcl_closedir(iodesc[i].fps.dir);
         else
             fclose(iodesc[i].fps.file);
     }
@@ -629,20 +669,20 @@ static void fps_close(int i)
 static ulong get_file_len(uchar handle)
 {
     ulong filelen;
-    struct dirent *dp;
+    pcl_dirent_t *dp;
     struct stat sb;
 
     if (iodesc[handle].fpmode & 0x10) /* directory */
     {
-        rewinddir(iodesc[handle].fps.dir);
+        pcl_rewinddir(iodesc[handle].fps.dir);
         filelen = sizeof(DIRENTRY);
 
-        while ((dp = readdir(iodesc[handle].fps.dir)) != NULL) {
+        while ((dp = pcl_readdir(iodesc[handle].fps.dir)) != NULL) {
             if (check_dos_name(iodesc[handle].pathname, dp, &sb))
                 continue;
             filelen += sizeof(DIRENTRY);
         }
-        rewinddir(iodesc[handle].fps.dir);
+        pcl_rewinddir(iodesc[handle].fps.dir);
     } else
         filelen = iodesc[handle].fpstat.st_size;
 
@@ -661,7 +701,7 @@ static DIRENTRY *cache_dir(uchar handle)
     ushort node;
     ulong dlen, flen, sl, dirlen = iodesc[handle].fpstat.st_size;
     DIRENTRY *dbuf, *dir;
-    struct dirent *dp;
+    pcl_dirent_t *dp;
     struct stat sb;
 
     if (iodesc[handle].dir_cache != NULL) {
@@ -719,7 +759,7 @@ static DIRENTRY *cache_dir(uchar handle)
 
     node = 1;
 
-    while ((dp = readdir(iodesc[handle].fps.dir)) != NULL) {
+    while ((dp = pcl_readdir(iodesc[handle].fps.dir)) != NULL) {
         ushort map;
 
         if (check_dos_name(iodesc[handle].pathname, dp, &sb))
@@ -1043,7 +1083,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
     ushort cunit = caux2 & 0x0f, parsize;
     ulong faux;
     struct stat sb;
-    struct dirent *dp;
+    pcl_dirent_t *dp;
     static uchar old_ccom = 0;
 
     parsize = caux1 ? caux1 : 256;
@@ -1104,6 +1144,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
         ESP_LOGD(TAG, "%c %s (fno $%02X)", ccom, fun[fno], fno);
 
     handle = device[cunit].parbuf.handle;
+    sio_trace("fno%02X/h%d", fno, handle);
 
     if (fno == 0x00) /* FREAD */
     {
@@ -1506,7 +1547,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
             goto complete;
         } else /* ccom not 'P', execution stage */
         {
-            DIR *dh;
+            PCLDIR *dh;
             uchar i;
             long sl;
             struct stat tempstat;
@@ -1532,6 +1573,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
             }
 
             create_user_path(cunit, newpath);
+            sio_trace("path[%s]", newpath);
 
             if (!validate_user_path(device[cunit].dirname, newpath)) {
                 ESP_LOGD(TAG, "invalid path 1 '%s'", newpath);
@@ -1557,7 +1599,9 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                 goto complete_fopen;
             }
 
+            sio_trace("valid");
             dh = pcl_opendir(newpath);
+            sio_trace("opendir%s", dh ? "" : "-fail");
             if (dh == NULL) {
                 ESP_LOGD(TAG, "FOPEN: cannot open dir '%s'", newpath);
                 device[cunit].status.err = 150;
@@ -1568,7 +1612,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                 iodesc[i].fps.dir = dh;
                 memcpy(&sb, &tempstat, sizeof(sb));
             } else {
-                while ((dp = readdir(dh)) != NULL) {
+                while ((dp = pcl_readdir(dh)) != NULL) {
                     if (check_dos_name(newpath, dp, &sb))
                         continue;
 
@@ -1601,7 +1645,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                     if ((device[cunit].parbuf.fmode & 0x0c) == 0x04) {
                         ESP_LOGD(TAG, "FOPEN: file not found");
                         device[cunit].status.err = 170;
-                        closedir(dh);
+                        pcl_closedir(dh);
                         goto complete_fopen;
                     } else {
                         char name83[13];
@@ -1614,7 +1658,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                         if (validate_dos_name(name83)) {
                             ESP_LOGD(TAG, "FOPEN: bad filename '%s'", name83);
                             device[cunit].status.err = 165; /* bad filename */
-                            closedir(dh);
+                            pcl_closedir(dh);
                             goto complete_fopen;
                         }
 
@@ -1632,7 +1676,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                     }
                 }
 
-                closedir(dh);
+                pcl_closedir(dh);
 
                 ESP_LOGD(TAG, "FOPEN: full local path '%s'", newpath);
 
@@ -1698,6 +1742,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                 memcpy(iodesc[handle].fpname, raw_name, sizeof(iodesc[handle].fpname));
 
             iodesc[handle].fpstat.st_size = get_file_len(handle);
+            sio_trace("len%ld", (long) iodesc[handle].fpstat.st_size);
 
             if ((iodesc[handle].fpmode & 0x1d) == 0x09)
                 iodesc[handle].fppos = iodesc[handle].fpstat.st_size;
@@ -1714,6 +1759,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                 int eof_sig;
 
                 iodesc[handle].dir_cache = cache_dir(handle);
+                sio_trace("cached");
                 if (iodesc[handle].dir_cache == NULL) {
                     ESP_LOGW(TAG, "FOPEN: no memory for the directory");
                     fps_close(handle);
@@ -1764,7 +1810,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
     if (fno == 0x0b) /* RENAME/RENDIR */
     {
         char newpath[PCL_PATH];
-        DIR *renamedir;
+        PCLDIR *renamedir;
         ulong fcnt = 0;
 
         if (ccom == 'R') {
@@ -1792,7 +1838,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
 
         device[cunit].status.err = 1;
 
-        while ((dp = readdir(renamedir)) != NULL) {
+        while ((dp = pcl_readdir(renamedir)) != NULL) {
             char raw_name[12];
 
             if (check_dos_name(newpath, dp, &sb))
@@ -1851,7 +1897,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
             }
         }
 
-        closedir(renamedir);
+        pcl_closedir(renamedir);
 
         if ((fcnt == 0) && (device[cunit].status.err == 1))
             device[cunit].status.err = 170;
@@ -1861,7 +1907,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
     if (fno == 0x0c) /* REMOVE */
     {
         char newpath[PCL_PATH];
-        DIR *deldir;
+        PCLDIR *deldir;
         ulong delcnt = 0;
 
         if (ccom == 'R') {
@@ -1891,7 +1937,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
 
         device[cunit].status.err = 1;
 
-        while ((dp = readdir(deldir)) != NULL) {
+        while ((dp = pcl_readdir(deldir)) != NULL) {
             char raw_name[12];
 
             if (check_dos_name(newpath, dp, &sb))
@@ -1922,7 +1968,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                 }
             }
         }
-        closedir(deldir);
+        pcl_closedir(deldir);
         if (delcnt == 0)
             device[cunit].status.err = 170;
         goto complete;
@@ -1931,7 +1977,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
     if (fno == 0x0d) /* CHMOD */
     {
         char newpath[PCL_PATH];
-        DIR *chmdir;
+        PCLDIR *chmdir;
         ulong fcnt = 0;
         uchar fatr2 = device[cunit].parbuf.fatr2;
 
@@ -1966,7 +2012,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
 
         device[cunit].status.err = 1;
 
-        while ((dp = readdir(chmdir)) != NULL) {
+        while ((dp = pcl_readdir(chmdir)) != NULL) {
             char raw_name[12];
 
             if (check_dos_name(newpath, dp, &sb))
@@ -1998,7 +2044,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                 fcnt++;
             }
         }
-        closedir(chmdir);
+        pcl_closedir(chmdir);
         if (fcnt == 0)
             device[cunit].status.err = 170;
         goto complete;

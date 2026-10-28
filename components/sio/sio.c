@@ -1,5 +1,8 @@
 #include "sio.h"
 
+#include <stdarg.h>
+#include <stdio.h>
+
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
@@ -24,6 +27,31 @@ static const char *TAG = "sio";
 static sio_pins_t s_pins;
 static TaskHandle_t s_task;
 
+// Per-command trace, printed after the reply so logging can't upset SIO timing
+static char s_trace[256];
+static size_t s_trace_len;
+static int64_t s_t0;
+
+void sio_trace(const char *fmt, ...)
+{
+    if (s_trace_len >= sizeof(s_trace) - 1)
+        return;
+    int n = snprintf(s_trace + s_trace_len, sizeof(s_trace) - s_trace_len, " %lld:",
+                     (long long)(esp_timer_get_time() - s_t0));
+    if (n > 0)
+        s_trace_len += n;
+    if (s_trace_len >= sizeof(s_trace) - 1)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    n = vsnprintf(s_trace + s_trace_len, sizeof(s_trace) - s_trace_len, fmt, ap);
+    va_end(ap);
+    if (n > 0)
+        s_trace_len += n;
+    if (s_trace_len > sizeof(s_trace) - 1)
+        s_trace_len = sizeof(s_trace) - 1;
+}
+
 static uint8_t checksum(const uint8_t *buf, size_t len)
 {
     unsigned sum = 0;
@@ -40,9 +68,13 @@ static void led(bool on)
         gpio_set_level(s_pins.led, on ? 0 : 1);
 }
 
+static volatile uint32_t s_cmd_edges;
+static volatile bool s_busy;
+
 static void IRAM_ATTR cmd_isr(void *arg)
 {
     BaseType_t woken = pdFALSE;
+    s_cmd_edges++;
     vTaskNotifyGiveFromISR(s_task, &woken);
     portYIELD_FROM_ISR(woken);
 }
@@ -75,6 +107,9 @@ void sio_init(const sio_pins_t *pins)
     ESP_ERROR_CHECK(uart_driver_install(SIO_UART, SIO_RX_BUF, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(SIO_UART, &cfg));
     ESP_ERROR_CHECK(uart_set_pin(SIO_UART, s_pins.tx, s_pins.rx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    // Hand received bytes to the driver after 2 idle symbols, not the default 10,
+    // so the command frame is read well inside the ACK deadline
+    ESP_ERROR_CHECK(uart_set_rx_timeout(SIO_UART, 2));
 
     gpio_config_t cmd = {
         .pin_bit_mask = 1ULL << s_pins.cmd,
@@ -112,15 +147,18 @@ static bool read_command(sio_cmd_t *cmd)
 
     int n = uart_read_bytes(SIO_UART, frame, sizeof(frame), pdMS_TO_TICKS(CMD_FRAME_TIMEOUT_MS));
     if (n != sizeof(frame)) {
-        ESP_LOGD(TAG, "short command frame (%d bytes)", n);
+        ESP_LOGW(TAG, "short command frame (%d bytes)", n);
         return false;
     }
+    sio_trace("frame");
     if (!wait_cmd_released()) {
-        ESP_LOGD(TAG, "COMMAND stuck low");
+        ESP_LOGW(TAG, "COMMAND stuck low");
         return false;
     }
+    sio_trace("cmd-hi");
     if (checksum(frame, 4) != frame[4]) {
-        ESP_LOGD(TAG, "command checksum mismatch");
+        ESP_LOGW(TAG, "command checksum mismatch: %02X %02X %02X %02X %02X",
+                 frame[0], frame[1], frame[2], frame[3], frame[4]);
         return false;
     }
 
@@ -141,25 +179,38 @@ void sio_run(uint8_t device, sio_handler_t handler)
 
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (gpio_get_level(s_pins.cmd) != 0)
+        if (gpio_get_level(s_pins.cmd) != 0) {
+            ESP_LOGW(TAG, "COMMAND already high when the task woke");
             continue;
+        }
+
+        s_t0 = esp_timer_get_time();
+        s_trace_len = 0;
+        s_trace[0] = 0;
 
         // Anything before the command frame is noise from other devices' traffic
         uart_flush_input(SIO_UART);
 
         sio_cmd_t cmd;
-        if (!read_command(&cmd) || cmd.device != device)
+        if (!read_command(&cmd))
             continue;
+        if (cmd.device != device) {
+            ESP_LOGD(TAG, "ignored device $%02X cmd %02X", cmd.device, cmd.command);
+            continue;
+        }
 
-        ESP_LOGD(TAG, "cmd %02X %c aux %02X %02X", cmd.device, cmd.command, cmd.aux1, cmd.aux2);
         led(true);
+        s_busy = true;
         handler(&cmd);
+        s_busy = false;
         led(false);
+        ESP_LOGI(TAG, "$%02X '%c' aux %02X %02X:%s", cmd.device, cmd.command, cmd.aux1, cmd.aux2, s_trace);
     }
 }
 
 static void put(uint8_t b)
 {
+    sio_trace("%c", b);
     uart_write_bytes(SIO_UART, &b, 1);
     uart_wait_tx_done(SIO_UART, pdMS_TO_TICKS(100));
 }
@@ -201,6 +252,7 @@ void sio_data_nak(void)
 void sio_send_frame(const uint8_t *data, size_t len)
 {
     uint8_t chk = checksum(data, len);
+    sio_trace("tx%u", (unsigned)len);
     uart_write_bytes(SIO_UART, data, len);
     uart_write_bytes(SIO_UART, &chk, 1);
     // ~0.52 ms per byte at 19200 baud, plus slack
@@ -212,13 +264,33 @@ bool sio_recv_frame(uint8_t *data, size_t len)
     TickType_t timeout = pdMS_TO_TICKS(len + 200);
     int n = uart_read_bytes(SIO_UART, data, len, timeout);
     if (n != (int)len) {
-        ESP_LOGD(TAG, "data frame: got %d of %u bytes", n, (unsigned)len);
+        sio_trace("rx%d/%u", n, (unsigned)len);
         return false;
     }
     uint8_t chk;
-    if (uart_read_bytes(SIO_UART, &chk, 1, pdMS_TO_TICKS(50)) != 1)
+    if (uart_read_bytes(SIO_UART, &chk, 1, pdMS_TO_TICKS(50)) != 1) {
+        sio_trace("rx-nochk");
         return false;
-    return chk == checksum(data, len);
+    }
+    bool ok = chk == checksum(data, len);
+    sio_trace("rx%u%s", (unsigned)len, ok ? "" : "-badchk");
+    return ok;
+}
+
+const char *sio_busy_trace(int64_t *busy_us)
+{
+    if (!s_busy)
+        return NULL;
+    *busy_us = esp_timer_get_time() - s_t0;
+    return s_trace;
+}
+
+void sio_line_stats(uint32_t *cmd_edges, size_t *rx_pending, int *cmd_level, int *rx_level)
+{
+    *cmd_edges = s_cmd_edges;
+    uart_get_buffered_data_len(SIO_UART, rx_pending);
+    *cmd_level = gpio_get_level(s_pins.cmd);
+    *rx_level = gpio_get_level(s_pins.rx);
 }
 
 uint8_t sio_speed_index(void)
