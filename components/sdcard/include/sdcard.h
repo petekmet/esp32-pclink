@@ -31,6 +31,9 @@ bool sdcard_present(void);
 // The VFS has no chmod(), so this goes to FatFs directly.
 esp_err_t sdcard_set_readonly(const char *vfs_path, bool readonly);
 
+// Logs how long raw sector reads and a root listing take (diagnostics).
+void sdcard_benchmark(void);
+
 // Directory listing straight from FatFs. Each entry comes with its size, time and
 // attributes, so callers need no stat() per file (each of those rescans the directory).
 typedef struct sdcard_dir sdcard_dir_t;

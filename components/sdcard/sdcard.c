@@ -2,12 +2,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include "esp_heap_caps.h"
 #include <string.h>
 
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
 #include "driver/sdspi_host.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "ff.h"
 #include "sdmmc_cmd.h"
@@ -22,6 +24,14 @@ static char s_drive[8]; // FatFs drive prefix of the mounted card, e.g. "0:"
 esp_err_t sdcard_init(const sdcard_pins_t *pins)
 {
     s_pins = *pins;
+
+    // sdspi waits up to 40 ms before every command for MISO to read high. GPIO2
+    // (MISO here) has a boot pull-down, so without a pull-up each command waits
+    // out that timeout. The internal pull-ups stand in for missing external ones.
+    gpio_pullup_en(s_pins.miso);
+    gpio_pulldown_dis(s_pins.miso);
+    gpio_pullup_en(s_pins.mosi);
+    gpio_pullup_en(s_pins.cs);
 
     spi_bus_config_t bus = {
         .mosi_io_num = s_pins.mosi,
@@ -162,4 +172,42 @@ void sdcard_closedir(sdcard_dir_t *d)
         return;
     f_closedir(&d->dir);
     free(d);
+}
+
+void sdcard_benchmark(void)
+{
+    if (!s_card)
+        return;
+
+    uint8_t *buf = heap_caps_malloc(512 * 8, MALLOC_CAP_DMA);
+    if (buf == NULL)
+        return;
+
+    int64_t t = esp_timer_get_time();
+    for (int i = 0; i < 32; i++)
+        sdmmc_read_sectors(s_card, buf, 1000 + i, 1);
+    int64_t single = esp_timer_get_time() - t;
+
+    t = esp_timer_get_time();
+    for (int i = 0; i < 4; i++)
+        sdmmc_read_sectors(s_card, buf, 2000 + i * 8, 8);
+    int64_t multi = esp_timer_get_time() - t;
+    free(buf);
+
+    FF_DIR dir;
+    FILINFO info;
+    char root[sizeof(s_drive) + 2];
+    snprintf(root, sizeof(root), "%s/", s_drive);
+    int entries = 0;
+    t = esp_timer_get_time();
+    if (f_opendir(&dir, root) == FR_OK) {
+        while (f_readdir(&dir, &info) == FR_OK && info.fname[0])
+            entries++;
+        f_closedir(&dir);
+    }
+    int64_t list = esp_timer_get_time() - t;
+
+    ESP_LOGI(TAG, "bench: 32 single-sector reads %lld ms, 32 sectors in 8-sector reads %lld ms, "
+             "root listing %d entries %lld ms",
+             single / 1000, multi / 1000, entries, list / 1000);
 }

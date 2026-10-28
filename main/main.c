@@ -34,6 +34,7 @@ static void card_task(void *arg)
     for (;;) {
         if (!sdcard_is_mounted()) {
             if (sdcard_mount() == ESP_OK) {
+                sdcard_benchmark();
                 pclink_set_link(1, SDCARD_MOUNT_POINT);
                 sd_led(true);
             }
