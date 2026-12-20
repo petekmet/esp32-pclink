@@ -305,6 +305,7 @@ void pclink_handle(const sio_cmd_t *cmd)
                 status[1] = device[cunit].status.err;
                 status[2] = device[cunit].status.tmot;
                 status[3] = device[cunit].status.none;
+                sio_trace("st%02X/err%d", status[0], status[1]);
                 sio_complete();
                 sio_send_frame(status, sizeof(status));
                 ESP_LOGD(TAG, "Get status for [%d]", cunit);
@@ -1802,7 +1803,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
             }
 
         complete_fopen:
-
+            sio_trace("err%d", device[cunit].status.err);
             sio_complete();
             sio_send_frame((uint8_t *) &pcl_dbf, sizeof(pcl_dbf));
 
