@@ -174,7 +174,7 @@ static esp_err_t read_status(uint8_t *asc, uint8_t *ascq)
     t->device_handle = s_drv.dev;
     t->bEndpointAddress = s_drv.ep_int;
     t->callback = xfer_cb;
-    t->timeout_ms = 3000;
+    t->timeout_ms = 10000; // the drive reports only after spin-up and seeks
     t->context = NULL;
     if (usb_host_transfer_submit(t) != ESP_OK)
         return ESP_FAIL;
@@ -183,8 +183,10 @@ static esp_err_t read_status(uint8_t *asc, uint8_t *ascq)
         clear_halt(s_drv.ep_int);
         return ESP_FAIL;
     }
-    if (st != USB_TRANSFER_STATUS_COMPLETED || t->actual_num_bytes < 2)
+    if (st != USB_TRANSFER_STATUS_COMPLETED || t->actual_num_bytes < 2) {
+        ESP_LOGW(TAG, "status pipe: transfer status %d, %d bytes", st, t->actual_num_bytes);
         return ESP_FAIL;
+    }
     *asc = t->data_buffer[0];
     *ascq = t->data_buffer[1];
     return ESP_OK;
@@ -212,16 +214,20 @@ static esp_err_t cbi(const uint8_t cdb[12], xfer_dir_t dir, uint8_t *buf, size_t
     esp_err_t err = control(&setup, cdb, 12);
     if (err == ESP_ERR_NOT_SUPPORTED)
         return ESP_ERR_INVALID_RESPONSE; // command block refused
-    if (err != ESP_OK)
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "command %02X: ADSC failed", cdb[0]);
         return err;
+    }
 
     bool data_failed = false;
     if (dir != DIR_NONE && len) {
         err = bulk(dir == DIR_IN ? s_drv.ep_in : s_drv.ep_out, buf, len, dir == DIR_IN, NULL);
-        if (err == ESP_ERR_INVALID_STATE)
+        if (err == ESP_ERR_INVALID_STATE) {
             data_failed = true; // stalled: the status tells why
-        else if (err != ESP_OK)
+        } else if (err != ESP_OK) {
+            ESP_LOGW(TAG, "command %02X: data phase failed", cdb[0]);
             return err;
+        }
     }
 
     if (!s_drv.has_int)
@@ -229,8 +235,10 @@ static esp_err_t cbi(const uint8_t cdb[12], xfer_dir_t dir, uint8_t *buf, size_t
 
     uint8_t asc = 0, ascq = 0;
     err = read_status(&asc, &ascq);
-    if (err != ESP_OK)
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "command %02X: no status", cdb[0]);
         return err;
+    }
     // UFI 3.2: the interrupt data of INQUIRY and REQUEST SENSE means nothing
     if (cdb[0] == UFI_INQUIRY || cdb[0] == UFI_REQUEST_SENSE)
         return data_failed ? ESP_ERR_INVALID_RESPONSE : ESP_OK;
@@ -250,10 +258,38 @@ static esp_err_t request_sense(sense_t *s)
     return ESP_OK;
 }
 
+// CBI 2.2: Command Block Reset, then clear the halts so the pipes are in sync again
+static void cbi_reset(void)
+{
+    if (s_drv.gone || s_drv.dev == NULL)
+        return;
+    ESP_LOGW(TAG, "resetting the drive's command interface");
+    uint8_t block[12];
+    memset(block, 0xff, sizeof(block));
+    block[0] = 0x1d;
+    block[1] = 0x04;
+    usb_setup_packet_t setup = {
+        .bmRequestType = USB_BM_REQUEST_TYPE_DIR_OUT | USB_BM_REQUEST_TYPE_TYPE_CLASS |
+                         USB_BM_REQUEST_TYPE_RECIP_INTERFACE,
+        .bRequest = 0x00,
+        .wValue = 0,
+        .wIndex = s_drv.ifnum,
+        .wLength = 12,
+    };
+    control(&setup, block, sizeof(block));
+    vTaskDelay(pdMS_TO_TICKS(50));
+    clear_halt(s_drv.ep_in);
+    clear_halt(s_drv.ep_out);
+    if (s_drv.ep_int)
+        clear_halt(s_drv.ep_int);
+}
+
 // A command, and on failure its sense data (key 0xff when even that failed)
 static esp_err_t command(const uint8_t cdb[12], xfer_dir_t dir, uint8_t *buf, size_t len, sense_t *s)
 {
     esp_err_t err = cbi(cdb, dir, buf, len);
+    if (err == ESP_FAIL)
+        cbi_reset();
     if (err == ESP_ERR_INVALID_RESPONSE && s) {
         if (request_sense(s) != ESP_OK)
             s->key = 0xff;
