@@ -81,7 +81,7 @@ static void mount(uint8_t address)
     snprintf(drive, sizeof(drive), "%u:", pdrv);
     fatvol_set(USBDISK_MOUNT_POINT, drive);
     ESP_LOGI(TAG, "mounted at %s (FatFs drive %s)", USBDISK_MOUNT_POINT, drive);
-    fatvol_benchmark();
+    fatvol_benchmark(USBDISK_MOUNT_POINT);
 
     if (s_cb)
         s_cb(true, USBDISK_MOUNT_POINT);
@@ -93,7 +93,7 @@ static void unmount(msc_host_device_handle_t dev)
         return;
     if (s_cb)
         s_cb(false, USBDISK_MOUNT_POINT);
-    fatvol_clear();
+    fatvol_clear(USBDISK_MOUNT_POINT);
     if (s_vfs)
         msc_host_vfs_unregister(s_vfs);
     msc_host_uninstall_device(s_dev);

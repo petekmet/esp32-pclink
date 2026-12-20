@@ -1,8 +1,8 @@
 #pragma once
 
 /*
- * The FAT volume PCL1: is served from, whichever driver mounted it (SD card or
- * USB mass storage). Directory listings and the read-only bit go to FatFs
+ * The FAT volumes PCLINK serves (USB stick, USB floppy, SD card), whichever
+ * driver mounted them. Directory listings and the read-only bit go to FatFs
  * directly: the VFS has no chmod(), and stat() per entry rescans the directory.
  */
 
@@ -11,16 +11,18 @@
 #include <time.h>
 #include "esp_err.h"
 
-// Called by the storage driver after mounting: the VFS mount point ("/usb")
+#define FATVOL_MAX 4
+
+// Called by a storage driver after mounting: the VFS mount point ("/usb")
 // and the FatFs drive prefix of the volume ("0:").
 void fatvol_set(const char *mount_point, const char *drive);
 // Called before unmounting.
-void fatvol_clear(void);
+void fatvol_clear(const char *mount_point);
 
-// The current mount point, or NULL when no volume is mounted.
-const char *fatvol_mount_point(void);
+// True when path is exactly the mount point of a mounted volume ("/usb").
+bool fatvol_is_root(const char *path);
 
-// Sets or clears the FAT read-only attribute of a file under the mount point.
+// Sets or clears the FAT read-only attribute of a file under a mount point.
 esp_err_t fatvol_set_readonly(const char *vfs_path, bool readonly);
 
 typedef struct fatvol_dir fatvol_dir_t;
@@ -38,5 +40,5 @@ bool fatvol_readdir(fatvol_dir_t *dir, fatvol_entry_t *entry);
 void fatvol_rewinddir(fatvol_dir_t *dir);
 void fatvol_closedir(fatvol_dir_t *dir);
 
-// Logs how long a root listing takes (diagnostics).
-void fatvol_benchmark(void);
+// Logs the root directory of a mounted volume and how long listing it took.
+void fatvol_benchmark(const char *mount_point);

@@ -10,6 +10,7 @@
 #include "pclink.h"
 #include "sio.h"
 #if CONFIG_PCL_STORAGE_USB
+#include "ufidisk.h"
 #include "usbdisk.h"
 #else
 #include "sdcard.h"
@@ -25,17 +26,39 @@ static void storage_led(bool on)
         gpio_set_level(CONFIG_PCL_PIN_LED_SD, on ? 0 : 1);
 }
 
+// PCL1: is the flash stick (or SD card), PCL2: the USB floppy
+static bool s_linked[3];
+
+static void show_units(void)
+{
+    oled_line(1, "A:%s B:%s", s_linked[1] ? "stick" : "-", s_linked[2] ? "floppy" : "-");
+}
+
+static void link_unit(int unit, bool mounted, const char *mount_point)
+{
+    // set/reset_link take the PCLINK lock themselves, so a running SIO command finishes first
+    if (mounted)
+        pclink_set_link(unit, mount_point);
+    else
+        pclink_reset_link(unit);
+    s_linked[unit] = mounted;
+    if (unit == 1)
+        storage_led(mounted);
+    show_units();
+    ESP_LOGI(TAG, "PCL%d: %s", unit, mounted ? mount_point : "unlinked");
+}
+
 static void storage_changed(bool mounted, const char *mount_point)
 {
-    // Both take the PCLINK lock themselves, so a running SIO command finishes first
-    if (mounted)
-        pclink_set_link(1, mount_point);
-    else
-        pclink_reset_link(1);
-    storage_led(mounted);
-    oled_line(1, "PCL1: %s", mounted ? mount_point : "no disk");
-    ESP_LOGI(TAG, "PCL1: %s", mounted ? mount_point : "unlinked");
+    link_unit(1, mounted, mount_point);
 }
+
+#if CONFIG_PCL_STORAGE_USB
+static void floppy_changed(bool mounted, const char *mount_point)
+{
+    link_unit(2, mounted, mount_point);
+}
+#endif
 
 #if CONFIG_PCL_STORAGE_SD
 // The probe shares the SPI bus with file I/O, so it waits for any SIO command to finish
@@ -127,7 +150,7 @@ void app_main(void)
 
     if (oled_init(CONFIG_PCL_PIN_OLED_SDA, CONFIG_PCL_PIN_OLED_SCL) == ESP_OK) {
         oled_line(0, "PCLINK $6F");
-        oled_line(1, "PCL1: no disk");
+        show_units();
     }
 
     pclink_init();
@@ -148,6 +171,7 @@ void app_main(void)
 
 #if CONFIG_PCL_STORAGE_USB
     ESP_ERROR_CHECK(usbdisk_init(storage_changed));
+    ESP_ERROR_CHECK(ufidisk_init(floppy_changed));
 #else
     sdcard_pins_t sd = {
         .miso = CONFIG_PCL_PIN_SD_MISO,

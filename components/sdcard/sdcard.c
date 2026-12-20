@@ -77,7 +77,7 @@ void sdcard_unmount(void)
 {
     if (!s_card)
         return;
-    fatvol_clear();
+    fatvol_clear(SDCARD_MOUNT_POINT);
     esp_vfs_fat_sdcard_unmount(SDCARD_MOUNT_POINT, s_card);
     s_card = NULL;
     ESP_LOGI(TAG, "unmounted");

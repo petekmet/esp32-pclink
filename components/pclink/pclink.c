@@ -184,17 +184,14 @@ static bool is_fname_reserved(const char *fname, int length);
 static bool is_fname_encoded(const char *fname);
 
 /*************************************************************************
- * VFS helpers. The FAT VFS only knows its mount root as "/usb/", and keeps
+ * VFS helpers. The FAT VFS only knows a mount root as "/usb/", and keeps
  * the read-only attribute out of st_mode, so both are patched up here.
  *************************************************************************/
 
 static const char *vfs_path(const char *path, char *buf)
 {
-    const char *mount = fatvol_mount_point();
-    if (mount == NULL)
-        return path;
-    size_t root = strlen(mount);
-    if (strcmp(path, mount) == 0 && root + 2 <= PCL_PATH) {
+    size_t root = strlen(path);
+    if (fatvol_is_root(path) && root + 2 <= PCL_PATH) {
         memcpy(buf, path, root);
         buf[root] = HOST_SEPARATOR_CHAR;
         buf[root + 1] = 0;

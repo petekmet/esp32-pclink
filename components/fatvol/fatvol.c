@@ -7,39 +7,80 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "ff.h"
+#include "freertos/FreeRTOS.h"
 
 static const char *TAG = "fatvol";
 
-static char s_mount[16];
-static char s_drive[8];
+typedef struct {
+    char mount[16];
+    char drive[8];
+} vol_t;
+
+static vol_t s_vols[FATVOL_MAX];
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static vol_t *find(const char *mount_point)
+{
+    for (int i = 0; i < FATVOL_MAX; i++)
+        if (s_vols[i].mount[0] && strcmp(s_vols[i].mount, mount_point) == 0)
+            return &s_vols[i];
+    return NULL;
+}
 
 void fatvol_set(const char *mount_point, const char *drive)
 {
-    strlcpy(s_mount, mount_point, sizeof(s_mount));
-    strlcpy(s_drive, drive, sizeof(s_drive));
+    taskENTER_CRITICAL(&s_mux);
+    vol_t *v = find(mount_point);
+    for (int i = 0; v == NULL && i < FATVOL_MAX; i++)
+        if (!s_vols[i].mount[0])
+            v = &s_vols[i];
+    if (v) {
+        strlcpy(v->mount, mount_point, sizeof(v->mount));
+        strlcpy(v->drive, drive, sizeof(v->drive));
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    if (v == NULL)
+        ESP_LOGE(TAG, "no free volume slot for %s", mount_point);
 }
 
-void fatvol_clear(void)
+void fatvol_clear(const char *mount_point)
 {
-    s_mount[0] = 0;
-    s_drive[0] = 0;
+    taskENTER_CRITICAL(&s_mux);
+    vol_t *v = find(mount_point);
+    if (v)
+        memset(v, 0, sizeof(*v));
+    taskEXIT_CRITICAL(&s_mux);
 }
 
-const char *fatvol_mount_point(void)
+bool fatvol_is_root(const char *path)
 {
-    return s_mount[0] ? s_mount : NULL;
+    taskENTER_CRITICAL(&s_mux);
+    bool root = find(path) != NULL;
+    taskEXIT_CRITICAL(&s_mux);
+    return root;
 }
 
-// "/usb/GAMES" -> "0:/GAMES"; false when the path is not on the mounted volume
+// "/usb/GAMES" -> "0:/GAMES"; false when the path is on no mounted volume
 static bool fat_path(const char *vfs_path, char *out, size_t size)
 {
-    size_t root = strlen(s_mount);
-    if (!root || strncmp(vfs_path, s_mount, root) != 0)
+    char drive[8] = "";
+    const char *rest = NULL;
+
+    taskENTER_CRITICAL(&s_mux);
+    for (int i = 0; i < FATVOL_MAX; i++) {
+        size_t root = strlen(s_vols[i].mount);
+        if (root && strncmp(vfs_path, s_vols[i].mount, root) == 0 &&
+            (vfs_path[root] == 0 || vfs_path[root] == '/')) {
+            strlcpy(drive, s_vols[i].drive, sizeof(drive));
+            rest = vfs_path + root;
+            break;
+        }
+    }
+    taskEXIT_CRITICAL(&s_mux);
+
+    if (rest == NULL)
         return false;
-    const char *rest = vfs_path + root;
-    if (*rest && *rest != '/')
-        return false;
-    int n = snprintf(out, size, "%s%s", s_drive, *rest ? rest : "/");
+    int n = snprintf(out, size, "%s%s", drive, *rest ? rest : "/");
     return n > 0 && (size_t)n < size;
 }
 
@@ -116,15 +157,14 @@ void fatvol_closedir(fatvol_dir_t *d)
     free(d);
 }
 
-void fatvol_benchmark(void)
+void fatvol_benchmark(const char *mount_point)
 {
-    if (!s_drive[0])
+    char root[300];
+    if (!fat_path(mount_point, root, sizeof(root)))
         return;
 
     FF_DIR dir;
     FILINFO info;
-    char root[sizeof(s_drive) + 2];
-    snprintf(root, sizeof(root), "%s/", s_drive);
     int entries = 0;
     int64_t t = esp_timer_get_time();
     if (f_opendir(&dir, root) == FR_OK) {
@@ -137,5 +177,5 @@ void fatvol_benchmark(void)
         f_closedir(&dir);
     }
     int64_t list = esp_timer_get_time() - t;
-    ESP_LOGI(TAG, "root listing: %d entries in %lld ms", entries, list / 1000);
+    ESP_LOGI(TAG, "%s: %d entries listed in %lld ms", mount_point, entries, list / 1000);
 }
