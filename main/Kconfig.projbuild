@@ -36,10 +36,10 @@ menu "PCLINK board"
         default 9
 
     config PCL_PIN_OLED_SDA
-        int "OLED SSD1306 128x32 SDA"
+        int "OLED SSD1306 128x64 SDA"
         default 1
     config PCL_PIN_OLED_SCL
-        int "OLED SSD1306 128x32 SCL"
+        int "OLED SSD1306 128x64 SCL"
         default 2
 
     config PCL_PIN_SD_MISO

@@ -36,6 +36,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "fatvol.h"
+#include "status.h"
 
 typedef unsigned char uchar;
 typedef unsigned short ushort;
@@ -178,6 +179,10 @@ static const char *fun[] =
         "CHDIR", "GETCWD", "SETBOOT", "DFREE", "CHVOL"};
 
 static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2);
+static void report_status(uchar cunit);
+
+/* The function and handle of the command do_pclink worked on, for the display; fno $FF = none */
+static uchar s_rep_fno = 0xFF, s_rep_handle = 0xFF;
 static void do_pclink_init(int force);
 static void fps_close(int i);
 static bool is_fname_reserved(const char *fname, int length);
@@ -290,7 +295,9 @@ void pclink_handle(const sio_cmd_t *cmd)
         switch (command) {
             case 'P':
             case 'R':
+                s_rep_fno = 0xFF;
                 do_pclink(PCLINK_CDEVIC, command, aux1, aux2);
+                report_status(cunit);
                 break;
 
             case 'S': /* status */
@@ -1146,6 +1153,8 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
 
     handle = device[cunit].parbuf.handle;
     sio_trace("fno%02X/h%d", fno, handle);
+    s_rep_fno = fno;
+    s_rep_handle = handle;
 
     if (fno == 0x00) /* FREAD */
     {
@@ -1756,6 +1765,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
             memset(pcl_dbf.dirbuf, 0, sizeof(pcl_dbf.dirbuf));
 
             pcl_dbf.handle = handle;
+            s_rep_handle = handle; /* the new handle, for the display */
 
             unix_time_2_sdx(&iodesc[handle].fpstat.st_mtime, ob);
 
@@ -2400,6 +2410,61 @@ complete:
 
 exit:
     old_ccom = ccom;
+}
+
+/*************************************************************************
+ * The display: what the last command did, to which file, and where in it.
+ *************************************************************************/
+
+static void report_status(uchar cunit)
+{
+    static const char *const op[PCL_MAX_FNO + 1] = {
+        "READ", "WRITE", "SEEK", "TELL", "LEN", "?", "NEXT", "CLOSE", "INIT", "OPEN", "DIR",
+        "RENAME", "DELETE", "CHMOD", "MKDIR", "RMDIR", "CD", "GETCWD", "BOOT", "DFREE", "CHVOL"};
+    uchar fno = s_rep_fno, h = s_rep_handle;
+
+    if (fno > PCL_MAX_FNO || cunit == 0)
+        return;
+
+    int err = device[cunit].status.err;
+    if (err < 128)
+        err = 0;
+
+    char file[96];
+    uint32_t pos = STATUS_NO_POS, len = 0;
+    const char *name = NULL; /* keep the file of the last report */
+
+    if (h <= 15 && iodesc[h].fps.file != NULL && fno != 0x07) {
+        /* an open handle: its path below the unit's folder */
+        const char *path = iodesc[h].pathname;
+        size_t root = strlen(device[cunit].dirname);
+        if (strncmp(path, device[cunit].dirname, root) == 0)
+            path += root;
+        while (*path == HOST_SEPARATOR_CHAR)
+            path++;
+        name = path;
+        if (!S_ISDIR(iodesc[h].fpstat.st_mode)) {
+            pos = iodesc[h].fppos;
+            len = iodesc[h].fpstat.st_size;
+        }
+    } else if (fno >= 0x09 && fno <= 0x10) {
+        /* by name (or an open that failed): the SDX path and name as the Atari sent them */
+        PARBUF *pb = &device[cunit].parbuf;
+        size_t n = 0;
+        for (size_t i = 0; i < sizeof(pb->path) && pb->path[i] && pb->path[i] != 0x9b && n + 1 < sizeof(file); i++)
+            file[n++] = pb->path[i] >= 0x20 && pb->path[i] < 0x7f ? pb->path[i] : '?';
+        file[n] = 0;
+        char name83[13];
+        uexpand(pb->name, name83);
+        if (name83[0] && n && file[n - 1] != '>' && file[n - 1] != '\\' && file[n - 1] != ':')
+            strlcat(file, ">", sizeof(file));
+        strlcat(file, name83, sizeof(file));
+        name = file;
+    } else if (fno == 0x11) {
+        name = (const char *) device[cunit].cwd;
+    }
+
+    status_report("PCL", cunit, op[fno], name, pos, len, err);
 }
 
 /*************************************************************************

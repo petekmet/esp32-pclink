@@ -13,6 +13,7 @@
 #include "oled.h"
 #include "pclink.h"
 #include "sio.h"
+#include "status.h"
 #if CONFIG_PCL_STORAGE_USB
 #include "ufidisk.h"
 #include "usbdisk.h"
@@ -40,16 +41,6 @@ static const char *unit_name(const char *mount_point)
     if (mount_point == NULL)
         return "-";
     return strcmp(mount_point, "/fd") == 0 ? "floppy" : strcmp(mount_point, "/usb") == 0 ? "stick" : "sd";
-}
-
-static void show_units(void)
-{
-    oled_line(1, "A:%s B:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
-}
-
-static void show_boot(void)
-{
-    oled_line(0, "PCL+NG D1:%s", !ng_boot_setting() ? "off" : ng_boot_image_present() ? "on" : "no img");
 }
 
 // A volume to look for a new hng.boot / menu.xex on, done off the USB task
@@ -81,7 +72,6 @@ static void storage_changed(bool mounted, const char *mount_point)
     }
     s_unit_mount[unit] = mounted ? mount_point : NULL;
     storage_led(s_unit_mount[1] || s_unit_mount[2]);
-    show_units();
     ESP_LOGI(TAG, "PCL%d: %s", unit, mounted ? mount_point : "unlinked");
 }
 
@@ -121,8 +111,7 @@ static int atari_on(void)
     return gpio_get_level(CONFIG_PCL_PIN_ATARI_SENSE);
 }
 
-// Prints SIO line activity, to tell wiring faults from protocol ones, and
-// keeps the display's Atari and SIO lines current
+// Prints SIO line activity, to tell wiring faults from protocol ones
 static void line_task(void *arg)
 {
     uint32_t last = 0;
@@ -145,15 +134,12 @@ static void line_task(void *arg)
         if (edges != last || tick % 10 == 0)
             ESP_LOGI(TAG, "lines: COMMAND edges %lu (+%lu), RX pending %u, COMMAND=%d DATA OUT=%d",
                      (unsigned long)edges, (unsigned long)(edges - last), (unsigned)rx, cmd, data);
-        oled_line(2, "Atari %s", atari < 0 ? "?" : atari ? "on" : "off");
-        oled_line(3, "SIO cmds %lu", (unsigned long)edges);
         last = edges;
 
         const char *update = s_update_from;
         if (update) {
             s_update_from = NULL;
             ng_files_update_from(update);
-            show_boot();
         }
 
         int64_t busy;
@@ -161,6 +147,94 @@ static void line_task(void *arg)
         if (t)
             ESP_LOGW(TAG, "handler busy for %lld ms:%s", (long long)(busy / 1000), t);
         vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+
+/*
+ * The 128x64 display, 16 x 8 characters:
+ *   0  PCL+NG D1:on       title, inverse; D1: boot of the H: handler
+ *   1  1:stick 2:floppy   what each unit (PCL1:/H1:, PCL2:/H2:) serves
+ *   2  Atari on   1234    Atari power and SIO commands seen
+ *   3  H1   READ    OK    unit, last operation and its result
+ *   4  GAMES/LEMMINGS.    the file or folder it was about,
+ *   5  XEX                over two lines, the end kept when longer
+ *   6  pos 12544/40960    position and length in the open file
+ *   7  [#####.....]       the same as a bar
+ */
+// One line when it fits, else the folder above the name, else the end of it over both lines
+static void show_file(const char *name)
+{
+    size_t n = strlen(name);
+    if (n <= OLED_COLS) {
+        oled_line(4, false, "%s", name);
+        oled_line(5, false, "%s", "");
+        return;
+    }
+    const char *base = name + n;
+    while (base > name && base[-1] != '/' && base[-1] != '>' && base[-1] != '\\' && base[-1] != ':')
+        base--;
+    size_t dir = base - name, len = n - dir;
+    if (len <= OLED_COLS && dir > 0) {
+        if (dir <= OLED_COLS)
+            oled_line(4, false, "%.*s", (int)dir, name);
+        else
+            oled_line(4, false, "..%.*s", OLED_COLS - 2, base - (OLED_COLS - 2));
+        oled_line(5, false, "%s", base);
+        return;
+    }
+    char text[2 * OLED_COLS + 1];
+    if (n <= 2 * OLED_COLS)
+        strlcpy(text, name, sizeof(text));
+    else
+        snprintf(text, sizeof(text), "..%s", name + n - (2 * OLED_COLS - 2));
+    oled_line(4, false, "%.16s", text);
+    oled_line(5, false, "%s", strlen(text) > OLED_COLS ? text + OLED_COLS : "");
+}
+
+static void display_task(void *arg)
+{
+    for (;;) {
+        oled_line(0, true, "PCL+NG D1:%-6s", !ng_boot_setting() ? "off" : ng_boot_image_present() ? "on" : "no img");
+        oled_line(1, false, "1:%-6s2:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
+
+        uint32_t edges;
+        size_t rx;
+        int cmd, data;
+        sio_line_stats(&edges, &rx, &cmd, &data);
+        int atari = atari_on();
+        oled_line(2, false, "Atari %-3s %6lu", atari < 0 ? "?" : atari ? "on" : "off", (unsigned long)(edges % 1000000));
+
+        status_t st;
+        status_get(&st);
+        if (st.seq == 0) {
+            oled_line(3, false, "%s", "idle");
+            show_file("");
+            oled_line(6, false, "%s", "");
+            oled_bar(7, 0, 0);
+        } else {
+            char result[8];
+            if (st.err == 0)
+                strcpy(result, "OK");
+            else if (st.err == 136)
+                strcpy(result, "EOF");
+            else
+                snprintf(result, sizeof(result), "E%d", st.err);
+            oled_line(3, false, "%-4.4s %-6.6s %4s", st.dev, st.op, result);
+            show_file(st.file);
+            if (st.pos == STATUS_NO_POS) {
+                oled_line(6, false, "%s", "");
+                oled_bar(7, 0, 0);
+            } else {
+                char pos[24];
+                snprintf(pos, sizeof(pos), "%lu/%lu", (unsigned long)st.pos, (unsigned long)st.len);
+                if (strlen(pos) <= OLED_COLS - 4)
+                    oled_line(6, false, "pos %s", pos);
+                else
+                    oled_line(6, false, "%s", pos);
+                oled_bar(7, st.len ? st.pos : 1, st.len ? st.len : 1);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
     }
 }
 
@@ -172,7 +246,6 @@ static void button_task(void *arg)
         int level = gpio_get_level(CONFIG_PCL_PIN_BOOT_BUTTON);
         if (level == 0 && last == 1) {
             ng_boot_set(!ng_boot_setting());
-            show_boot();
         }
         last = level;
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -213,10 +286,7 @@ void app_main(void)
     ng_init();
     ng_files_init();
 
-    if (oled_init(CONFIG_PCL_PIN_OLED_SDA, CONFIG_PCL_PIN_OLED_SCL) == ESP_OK) {
-        show_boot();
-        show_units();
-    }
+    bool display = oled_init(CONFIG_PCL_PIN_OLED_SDA, CONFIG_PCL_PIN_OLED_SCL) == ESP_OK;
 
     sio_pins_t sio = {
         .tx = CONFIG_PCL_PIN_SIO_TX,
@@ -247,6 +317,8 @@ void app_main(void)
 #endif
 
     xTaskCreatePinnedToCore(line_task, "lines", 4096, NULL, 3, NULL, 0);
+    if (display)
+        xTaskCreatePinnedToCore(display_task, "display", 4096, NULL, 2, NULL, 0);
 #if CONFIG_PCL_PIN_BOOT_BUTTON >= 0
     gpio_config_t button = {
         .pin_bit_mask = 1ULL << CONFIG_PCL_PIN_BOOT_BUTTON,

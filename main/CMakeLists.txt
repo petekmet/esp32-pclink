@@ -6,4 +6,4 @@ endif()
 
 idf_component_register(SRCS "main.c"
                        INCLUDE_DIRS "."
-                       PRIV_REQUIRES sio pclink ng nvs_flash oled ${storage} esp_driver_gpio)
+                       PRIV_REQUIRES sio pclink ng nvs_flash oled status ${storage} esp_driver_gpio)

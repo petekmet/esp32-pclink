@@ -50,7 +50,7 @@ ESP32-S3-N16R8 (16 MB flash, 8 MB PSRAM) on a perfboard carrier. The USB host po
 | SIO DATA OUT (ESP RX, UART2) | 15 |
 | SIO COMMAND | 6 |
 | Atari power sense (SIO +5V through a divider) | 9 |
-| OLED SSD1306 128x32 SDA / SCL | 1 / 2 |
+| OLED SSD1306 128x64 SDA / SCL (3.3V) | 1 / 2 |
 | BOOT button: `D1:` boot on/off | 0 |
 
 All pins are in `idf.py menuconfig`, under "PCLINK board". The older SD-card build
@@ -70,6 +70,32 @@ BASIC with `H:` installed. `DOS` then opens the menu.
   USB stick. When the stick mounts, a changed file is copied into flash.
 - **Turning `D1:` off:** for a real drive or SDX, press the BOOT button. The setting
   is kept in NVS, and the OLED's top line shows `PCL+NG D1:on`, `off`, or `no img`.
+
+## Status display
+
+A standard SSD1306 128x64 I2C OLED (address 0x3C or 0x3D) shows 16 x 8 characters
+in an Atari-style 8x8 font:
+
+![OLED during a read from H2: and after a failed PCLINK open](docs/oled-preview.png)
+
+| Line | Shows |
+| --- | --- |
+| 0 | Title, inverse: whether `D1:` boots the H: handler (`on`, `off`, `no img`) |
+| 1 | What unit 1 and 2 serve (`PCL1:`/`H1:`, `PCL2:`/`H2:`): `stick`, `floppy`, `sd` or `-` |
+| 2 | Atari power and the count of SIO commands seen |
+| 3 | The unit of the last operation (`PCL1`, `H2`, `D1`), the operation, and `OK`, `EOF` or the error (`E170`) |
+| 4-5 | The file or folder it was about: the folder above the name when it doesn't fit one line |
+| 6-7 | Position and length in the open file, and the same as a bar |
+
+`$6F` (PCLINK) reports `READ`, `WRITE`, `SEEK`, `OPEN`, `DIR`, `CLOSE`, `RENAME`,
+`DELETE`, `MKDIR`, `CD` and the rest; `$6E` (pclink-ng) reports its commands and XIO
+calls by name, and the `D1:` boot shows `BOOT` with the bytes of `hng.boot` sent.
+The display is redrawn five times a second from another core, so it never holds up SIO.
+
+The font is drawn in `tools/atari_font.py`, which writes
+`components/oled/font_atari8x8.h`. To use another character set instead, for
+example a dump of your own Atari's ROM font, give it a 1024-byte `.fnt` file:
+`tools/atari_font.py --fnt atari.fnt`.
 
 ## Build and flash
 
@@ -106,7 +132,9 @@ After that, `write-flash 0x10000 esp32-pclink.bin` updates just the app.
 | `components/pclink` | The PCLINK protocol (FREAD through CHVOL), device `$6F` |
 | `components/ng` | pclink-ng, device `$6E`: paths and long names, XIO, xexfix for the menu's loader, and the `D1:` boot disk |
 | `components/sdcard` | SD card over SPI (SD builds only) |
-| `components/oled` | SSD1306 status display |
+| `components/oled` | SSD1306 128x64 display, Atari-style 8x8 font |
+| `components/status` | The last SIO operation, as the handlers report it, for the display |
+| `tools/atari_font.py` | Draws the font, or converts an Atari `.fnt` character set |
 
 ## Differences from RespeQt (PCLINK)
 

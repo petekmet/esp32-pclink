@@ -6,26 +6,42 @@
 
 #include "driver/i2c_master.h"
 #include "esp_log.h"
-#include "font5x7.h"
+#include "font_atari8x8.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 static const char *TAG = "oled";
 
 #define WIDTH 128
-#define PAGES 4 // 32 rows, one 8-row page per text line
 
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_dev;
 static SemaphoreHandle_t s_lock;
+static uint8_t s_shown[OLED_LINES][WIDTH]; // what each 8-row page shows now
 
 static esp_err_t cmds(const uint8_t *c, size_t n)
 {
-    uint8_t buf[16] = {0x00}; // control byte: command stream
+    uint8_t buf[32] = {0x00}; // control byte: command stream
     if (n > sizeof(buf) - 1)
         return ESP_ERR_INVALID_SIZE;
     memcpy(buf + 1, c, n);
     return i2c_master_transmit(s_dev, buf, n + 1, 50);
+}
+
+// Sends one page when it differs from what is shown
+static void put_page(int page, const uint8_t *px)
+{
+    if (s_dev == NULL || page < 0 || page >= OLED_LINES)
+        return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (memcmp(s_shown[page], px, WIDTH) != 0) {
+        uint8_t buf[1 + WIDTH] = {0x40}; // control byte: data stream
+        memcpy(buf + 1, px, WIDTH);
+        const uint8_t window[] = {0x21, 0, WIDTH - 1, 0x22, (uint8_t)page, (uint8_t)page};
+        if (cmds(window, sizeof(window)) == ESP_OK && i2c_master_transmit(s_dev, buf, sizeof(buf), 50) == ESP_OK)
+            memcpy(s_shown[page], px, WIDTH);
+    }
+    xSemaphoreGive(s_lock);
 }
 
 esp_err_t oled_init(gpio_num_t sda, gpio_num_t scl)
@@ -66,40 +82,40 @@ esp_err_t oled_init(gpio_num_t sda, gpio_num_t scl)
     if (err != ESP_OK)
         return err;
 
-    static const uint8_t init1[] = {
+    static const uint8_t init[] = {
         0xAE,       // display off
         0xD5, 0x80, // clock divide
-        0xA8, 0x1F, // multiplex 32
+        0xA8, 0x3F, // multiplex 64
         0xD3, 0x00, // display offset 0
         0x40,       // start line 0
         0x8D, 0x14, // charge pump on
         0x20, 0x00, // horizontal addressing
-    };
-    static const uint8_t init2[] = {
         0xA1,       // segment remap (column 127 = SEG0)
         0xC8,       // COM scan descending
-        0xDA, 0x02, // COM pins for 128x32
-        0x81, 0x8F, // contrast
+        0xDA, 0x12, // COM pins for 128x64 (alternative, no remap)
+        0x81, 0xCF, // contrast
         0xD9, 0xF1, // precharge
         0xDB, 0x40, // VCOMH
         0xA4,       // follow RAM
         0xA6,       // normal, not inverted
         0xAF,       // display on
     };
-    err = cmds(init1, sizeof(init1));
-    if (err == ESP_OK)
-        err = cmds(init2, sizeof(init2));
-    if (err != ESP_OK)
+    err = cmds(init, sizeof(init));
+    if (err != ESP_OK) {
+        s_dev = NULL;
         return err;
+    }
 
     s_lock = xSemaphoreCreateMutex();
+    // Mark every page dirty so the first draw clears whatever RAM held at power-on
+    memset(s_shown, 0xA5, sizeof(s_shown));
     for (int i = 0; i < OLED_LINES; i++)
-        oled_line(i, "%s", "");
-    ESP_LOGI(TAG, "SSD1306 at 0x%02X", addr);
+        oled_line(i, false, "%s", "");
+    ESP_LOGI(TAG, "SSD1306 128x64 at 0x%02X", addr);
     return ESP_OK;
 }
 
-void oled_line(int line, const char *fmt, ...)
+void oled_line(int line, bool inverse, const char *fmt, ...)
 {
     if (s_dev == NULL || line < 0 || line >= OLED_LINES)
         return;
@@ -110,18 +126,34 @@ void oled_line(int line, const char *fmt, ...)
     vsnprintf(text, sizeof(text), fmt, ap);
     va_end(ap);
 
-    uint8_t buf[1 + WIDTH] = {0x40}; // control byte: data stream
-    uint8_t *px = buf + 1;
+    uint8_t px[WIDTH] = {0};
     for (int i = 0; text[i] && i < OLED_COLS; i++) {
         unsigned char ch = (unsigned char)text[i];
         if (ch < 0x20 || ch > 0x7E)
             ch = '?';
-        memcpy(px + i * 6, font5x7[ch - 0x20], 5);
+        memcpy(px + i * 8, font_atari8x8[ch - 0x20], 8);
     }
+    if (inverse)
+        for (int i = 0; i < WIDTH; i++)
+            px[i] = ~px[i];
+    put_page(line, px);
+}
 
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    const uint8_t window[] = {0x21, 0, WIDTH - 1, 0x22, (uint8_t)line, (uint8_t)line};
-    if (cmds(window, sizeof(window)) == ESP_OK)
-        i2c_master_transmit(s_dev, buf, sizeof(buf), 50);
-    xSemaphoreGive(s_lock);
+void oled_bar(int line, uint32_t done, uint32_t total)
+{
+    if (s_dev == NULL)
+        return;
+    uint8_t px[WIDTH] = {0};
+    if (total) {
+        if (done > total)
+            done = total;
+        int fill = (int)((uint64_t)done * (WIDTH - 4) / total);
+        // a frame rows 1-6 with a two-pixel margin, filled rows 2-5
+        for (int x = 1; x < WIDTH - 1; x++)
+            px[x] = 0x42; // top and bottom edge
+        px[0] = px[WIDTH - 1] = 0x7E;
+        for (int x = 0; x < fill; x++)
+            px[2 + x] |= 0x3C;
+    }
+    put_page(line, px);
 }

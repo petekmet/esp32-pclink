@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "ng_int.h"
 #include "pclink.h"
+#include "status.h"
 
 static const char *TAG = "ng";
 
@@ -404,6 +405,65 @@ static void hello(uint8_t *reply)
     memcpy(reply, r, sizeof(r));
 }
 
+/* ----------------------------------------------------------------- display */
+
+static const char *xio_name(int code)
+{
+    switch (code) {
+        case XIO_STATUS: return "STAT";
+        case XIO_RENAME: return "RENAME";
+        case XIO_DELETE: return "DELETE";
+        case XIO_LOCK: return "LOCK";
+        case XIO_UNLOCK: return "UNLOCK";
+        case XIO_CHDIR: return "CD";
+        case XIO_MKDIR: return "MKDIR";
+        case XIO_RMDIR: return "RMDIR";
+        case XIO_GETCWD: return "GETCWD";
+        case XIO_DFREE: return "DFREE";
+        default: return "XIO";
+    }
+}
+
+// Tells the display what a command did. Runs under the PCLINK lock, as the channel may go away.
+static void report_status(int c, int iocb, int unit, const uint8_t *data, size_t len, int result)
+{
+    const char *op;
+    switch (c) {
+        case CMD_HELLO: op = "HELLO"; break;
+        case CMD_OPEN: op = "OPEN"; break;
+        case CMD_CLOSE: op = "CLOSE"; break;
+        case CMD_READ: op = "READ"; break;
+        case CMD_WRITE: op = "WRITE"; break;
+        case CMD_SEEK: op = "SEEK"; break;
+        case CMD_TELL: op = "TELL"; break;
+        case CMD_SPECIAL: op = len ? xio_name(data[0]) : "XIO"; break;
+        default: return; // STATUS, POLL and QUERY only follow up on another command
+    }
+    int err = result >= 128 ? result : 0;
+
+    if (c == CMD_HELLO) {
+        status_report("H", 1, op, "", STATUS_NO_POS, 0, err);
+        return;
+    }
+    if (c == CMD_SPECIAL) {
+        char spec[64] = "";
+        if (len > 3)
+            spec_text(spec, sizeof(spec), unit, data + 3, len - 3);
+        const char *colon = strchr(spec, ':');
+        status_report("H", unit ? unit : 1, op, colon ? colon + 1 : spec, STATUS_NO_POS, 0, err);
+        return;
+    }
+
+    chan_t *ch = &s_chan[iocb];
+    if (!ch->open) { // a failed OPEN, or CLOSE (the name stays from the last report)
+        status_report("H", unit ? unit : 1, op, c == CMD_OPEN ? "" : NULL, STATUS_NO_POS, 0, err);
+        return;
+    }
+    const char *colon = strchr(ch->name, ':');
+    const char *name = colon ? colon + 1 : ch->name;
+    status_report("H", ch->unit, op, name, chan_pos(ch), chan_length(ch), err);
+}
+
 /* ---------------------------------------------------------------- dispatch */
 
 static bool write_dir(int cmd)
@@ -535,6 +595,7 @@ void ng_handle(const sio_cmd_t *cmd)
                 snprintf(what, sizeof(what), "XIO %d", data[0]);
             break;
     }
+    report_status(c, iocb, unit, data, len, c == CMD_READ ? reply[0] : result);
     pclink_unlock();
 
     if (c == CMD_READ && reply[0] != NG_OK && reply[0] != NG_LAST && reply[0] != NG_EOF)

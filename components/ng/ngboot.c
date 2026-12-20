@@ -16,6 +16,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "pclink.h"
+#include "status.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "ng";
@@ -226,7 +227,9 @@ void ng_boot_handle(const sio_cmd_t *cmd)
             memset(sector, 0, sizeof(sector));
             if (ok && off < s_boot_len)
                 memcpy(sector, s_boot + off, SECTOR);
+            uint32_t done = off + SECTOR < s_boot_len ? off + SECTOR : s_boot_len;
             pclink_unlock();
+            status_report("D", 1, "BOOT", NG_BOOT_FILE, ok ? done : STATUS_NO_POS, s_boot_len, ok ? 0 : 144);
             if (ok)
                 sio_complete();
             else
