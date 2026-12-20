@@ -22,4 +22,8 @@ typedef void (*ufidisk_cb_t)(bool mounted, const char *mount_point);
 
 esp_err_t ufidisk_init(ufidisk_cb_t cb);
 
+// While quiet, an empty drive is not polled for a disk (each poll ticks the
+// head); a mounted disk is still checked for removal.
+void ufidisk_set_quiet(bool quiet);
+
 bool ufidisk_is_mounted(void);

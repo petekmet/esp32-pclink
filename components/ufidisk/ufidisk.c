@@ -18,6 +18,11 @@
 static const char *TAG = "ufidisk";
 
 #define POLL_MS 1500
+// Every TEST UNIT READY on an empty drive makes the TEAC step its head to look
+// for a disk, which ticks, so an empty drive is asked less often, and not at
+// all while the Atari is off
+#define POLL_EMPTY_MS 5000
+static volatile bool s_quiet;
 #define SECTOR 512
 #define MAX_SECTORS 8 // per READ(10)/WRITE(10), one transfer buffer
 #define RETRIES 3
@@ -611,7 +616,7 @@ static void floppy_task(void *arg)
 {
     for (;;) {
         ev_t ev;
-        TickType_t wait = s_drv.dev ? pdMS_TO_TICKS(POLL_MS) : portMAX_DELAY;
+        TickType_t wait = s_drv.dev ? pdMS_TO_TICKS(s_disk.mounted ? POLL_MS : POLL_EMPTY_MS) : portMAX_DELAY;
         if (xQueueReceive(s_events, &ev, wait) == pdTRUE) {
             if (ev.type == EV_NEW && s_drv.dev == NULL) {
                 attach(ev.addr);
@@ -622,7 +627,7 @@ static void floppy_task(void *arg)
             }
             continue;
         }
-        if (s_drv.dev && !s_drv.gone)
+        if (s_drv.dev && !s_drv.gone && (s_disk.mounted || !s_quiet))
             poll_drive();
     }
 }
@@ -660,6 +665,11 @@ esp_err_t ufidisk_init(ufidisk_cb_t cb)
     xTaskCreatePinnedToCore(floppy_task, "ufi", 4096, NULL, 5, NULL, 0);
     ESP_LOGI(TAG, "waiting for a USB floppy drive");
     return ESP_OK;
+}
+
+void ufidisk_set_quiet(bool quiet)
+{
+    s_quiet = quiet;
 }
 
 bool ufidisk_is_mounted(void)

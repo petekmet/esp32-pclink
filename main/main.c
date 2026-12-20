@@ -137,6 +137,9 @@ static void line_task(void *arg)
         if (atari != last_atari) {
             ESP_LOGI(TAG, "Atari %s", atari < 0 ? "sense not fitted" : atari ? "on" : "off");
             last_atari = atari;
+#if CONFIG_PCL_STORAGE_USB
+            ufidisk_set_quiet(atari == 0);
+#endif
         }
         // Once a second while the lines move, every 10 s when idle
         if (edges != last || tick % 10 == 0)
