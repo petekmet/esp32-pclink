@@ -2,6 +2,7 @@
  * PCLINK for the ESP32-S3 carrier: serves a USB flash stick (or an SD card)
  * to SpartaDOS X as PCL1: over SIO.
  */
+#include <string.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -26,39 +27,47 @@ static void storage_led(bool on)
         gpio_set_level(CONFIG_PCL_PIN_LED_SD, on ? 0 : 1);
 }
 
-// PCL1: is the flash stick (or SD card), PCL2: the USB floppy
-static bool s_linked[3];
+// Units are handed out as devices mount: the first one is PCL1:, the next
+// PCL2:. A unit is freed when its device goes away and reused by the next.
+#define UNITS 2
+static const char *s_unit_mount[UNITS + 1]; // [1..UNITS], NULL = free
+
+static const char *unit_name(const char *mount_point)
+{
+    if (mount_point == NULL)
+        return "-";
+    return strcmp(mount_point, "/fd") == 0 ? "floppy" : strcmp(mount_point, "/usb") == 0 ? "stick" : "sd";
+}
 
 static void show_units(void)
 {
-    oled_line(1, "A:%s B:%s", s_linked[1] ? "stick" : "-", s_linked[2] ? "floppy" : "-");
+    oled_line(1, "A:%s B:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
 }
 
-static void link_unit(int unit, bool mounted, const char *mount_point)
+static void storage_changed(bool mounted, const char *mount_point)
 {
+    int unit = 0;
+    for (int u = 1; u <= UNITS; u++) {
+        if (mounted ? s_unit_mount[u] == NULL : (s_unit_mount[u] && strcmp(s_unit_mount[u], mount_point) == 0)) {
+            unit = u;
+            break;
+        }
+    }
+    if (unit == 0) {
+        if (mounted)
+            ESP_LOGW(TAG, "no free PCL unit for %s", mount_point);
+        return;
+    }
     // set/reset_link take the PCLINK lock themselves, so a running SIO command finishes first
     if (mounted)
         pclink_set_link(unit, mount_point);
     else
         pclink_reset_link(unit);
-    s_linked[unit] = mounted;
-    if (unit == 1)
-        storage_led(mounted);
+    s_unit_mount[unit] = mounted ? mount_point : NULL;
+    storage_led(s_unit_mount[1] || s_unit_mount[2]);
     show_units();
     ESP_LOGI(TAG, "PCL%d: %s", unit, mounted ? mount_point : "unlinked");
 }
-
-static void storage_changed(bool mounted, const char *mount_point)
-{
-    link_unit(1, mounted, mount_point);
-}
-
-#if CONFIG_PCL_STORAGE_USB
-static void floppy_changed(bool mounted, const char *mount_point)
-{
-    link_unit(2, mounted, mount_point);
-}
-#endif
 
 #if CONFIG_PCL_STORAGE_SD
 // The probe shares the SPI bus with file I/O, so it waits for any SIO command to finish
@@ -171,7 +180,7 @@ void app_main(void)
 
 #if CONFIG_PCL_STORAGE_USB
     ESP_ERROR_CHECK(usbdisk_init(storage_changed));
-    ESP_ERROR_CHECK(ufidisk_init(floppy_changed));
+    ESP_ERROR_CHECK(ufidisk_init(storage_changed));
 #else
     sdcard_pins_t sd = {
         .miso = CONFIG_PCL_PIN_SD_MISO,
