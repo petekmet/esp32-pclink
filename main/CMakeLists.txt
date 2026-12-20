@@ -1,3 +1,9 @@
+if(CONFIG_PCL_STORAGE_SD)
+    set(storage sdcard)
+else()
+    set(storage usbdisk)
+endif()
+
 idf_component_register(SRCS "main.c"
                        INCLUDE_DIRS "."
-                       PRIV_REQUIRES sio pclink sdcard esp_driver_gpio)
+                       PRIV_REQUIRES sio pclink oled ${storage} esp_driver_gpio)

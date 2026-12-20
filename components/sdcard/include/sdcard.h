@@ -3,7 +3,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <time.h>
 #include "driver/gpio.h"
 #include "esp_err.h"
 
@@ -27,26 +26,7 @@ bool sdcard_is_mounted(void);
 // Quick card probe: false when a mounted card stopped answering (pulled out).
 bool sdcard_present(void);
 
-// Sets or clears the FAT read-only attribute of a file under SDCARD_MOUNT_POINT.
-// The VFS has no chmod(), so this goes to FatFs directly.
-esp_err_t sdcard_set_readonly(const char *vfs_path, bool readonly);
-
 // Logs how long raw sector reads and a root listing take (diagnostics).
 void sdcard_benchmark(void);
 
-// Directory listing straight from FatFs. Each entry comes with its size, time and
-// attributes, so callers need no stat() per file (each of those rescans the directory).
-typedef struct sdcard_dir sdcard_dir_t;
-
-typedef struct {
-    char name[256];
-    uint32_t size;
-    time_t mtime;
-    bool is_dir;
-    bool readonly;
-} sdcard_entry_t;
-
-sdcard_dir_t *sdcard_opendir(const char *vfs_path);
-bool sdcard_readdir(sdcard_dir_t *dir, sdcard_entry_t *entry);
-void sdcard_rewinddir(sdcard_dir_t *dir);
-void sdcard_closedir(sdcard_dir_t *dir);
+// Directory listings and the read-only bit of the mounted card: see fatvol.h.

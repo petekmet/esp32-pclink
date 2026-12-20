@@ -13,6 +13,7 @@ typedef struct {
     gpio_num_t intr;  // INTERRUPT, held released
     gpio_num_t cki;   // CLOCK IN, held released
     gpio_num_t led;   // activity LED, active low, or GPIO_NUM_NC
+    bool tx_invert;   // DATA IN driven through an inverting stage (NPN open collector)
 } sio_pins_t;
 
 typedef struct {

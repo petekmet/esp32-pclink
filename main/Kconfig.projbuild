@@ -1,42 +1,68 @@
-menu "PCLINK board pins"
-    comment "Defaults match the atari-franken FujiNet board (ESP32 WROVER)"
+menu "PCLINK board"
+    comment "Defaults match the ESP32-S3-N16R8 perfboard carrier; -1 means not connected"
+
+    choice PCL_STORAGE
+        prompt "PCL1: storage"
+        default PCL_STORAGE_USB
+        config PCL_STORAGE_USB
+            bool "USB mass storage (flash stick) on the USB host port"
+        config PCL_STORAGE_SD
+            bool "SD card over SPI"
+    endchoice
 
     config PCL_PIN_SIO_TX
         int "SIO DATA IN (ESP TX, UART2)"
-        default 27
+        default 7
+    config PCL_SIO_TX_INVERT
+        bool "DATA IN goes through an inverting NPN stage"
+        default y
     config PCL_PIN_SIO_RX
         int "SIO DATA OUT (ESP RX, UART2)"
-        default 33
+        default 15
     config PCL_PIN_SIO_CMD
         int "SIO COMMAND"
-        default 18
+        default 6
     config PCL_PIN_SIO_PROC
         int "SIO PROCEED (held idle)"
-        default 22
+        default -1
     config PCL_PIN_SIO_INT
         int "SIO INTERRUPT (held idle)"
-        default 26
+        default -1
     config PCL_PIN_SIO_CKI
         int "SIO CLOCK IN (held idle)"
-        default 21
+        default -1
+    config PCL_PIN_ATARI_SENSE
+        int "Atari power sense (SIO +5V/READY through a divider)"
+        default 9
+
+    config PCL_PIN_OLED_SDA
+        int "OLED SSD1306 128x32 SDA"
+        default 1
+    config PCL_PIN_OLED_SCL
+        int "OLED SSD1306 128x32 SCL"
+        default 2
 
     config PCL_PIN_SD_MISO
         int "SD MISO"
-        default 2
+        depends on PCL_STORAGE_SD
+        default 13
     config PCL_PIN_SD_MOSI
         int "SD MOSI"
-        default 15
+        depends on PCL_STORAGE_SD
+        default 11
     config PCL_PIN_SD_SCK
         int "SD SCK"
-        default 14
+        depends on PCL_STORAGE_SD
+        default 12
     config PCL_PIN_SD_CS
         int "SD CS"
-        default 13
+        depends on PCL_STORAGE_SD
+        default 10
 
     config PCL_PIN_LED_SIO
         int "SIO activity LED (active low)"
-        default 4
+        default -1
     config PCL_PIN_LED_SD
-        int "SD mounted LED (active low)"
-        default 23
+        int "Storage mounted LED (active low)"
+        default -1
 endmenu

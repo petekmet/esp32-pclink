@@ -107,6 +107,10 @@ void sio_init(const sio_pins_t *pins)
     ESP_ERROR_CHECK(uart_driver_install(SIO_UART, SIO_RX_BUF, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(SIO_UART, &cfg));
     ESP_ERROR_CHECK(uart_set_pin(SIO_UART, s_pins.tx, s_pins.rx, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    // With an NPN between TX and DATA IN, a high pin pulls the line low, so TX is
+    // inverted: idle (mark) leaves the transistor off and DATA IN released
+    if (s_pins.tx_invert)
+        ESP_ERROR_CHECK(uart_set_line_inverse(SIO_UART, UART_SIGNAL_TXD_INV));
     // Hand received bytes to the driver after 2 idle symbols, not the default 10,
     // so the command frame is read well inside the ACK deadline
     ESP_ERROR_CHECK(uart_set_rx_timeout(SIO_UART, 2));
@@ -175,7 +179,8 @@ void sio_run(uint8_t device, sio_handler_t handler)
     ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_IRAM));
     ESP_ERROR_CHECK(gpio_isr_handler_add(s_pins.cmd, cmd_isr, NULL));
 
-    ESP_LOGI(TAG, "listening for device $%02X at %d baud", device, SIO_BAUD);
+    ESP_LOGI(TAG, "listening for device $%02X at %d baud (TX %s)", device, SIO_BAUD,
+             s_pins.tx_invert ? "inverted" : "normal");
 
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);

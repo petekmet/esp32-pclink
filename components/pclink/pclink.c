@@ -35,7 +35,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "sdcard.h"
+#include "fatvol.h"
 
 typedef unsigned char uchar;
 typedef unsigned short ushort;
@@ -117,7 +117,7 @@ typedef struct
     PARBUF parbuf;           /* PCLink parameter buffer */
 } DEVICE;
 
-/* A directory entry with its stat data, read in one go (see sdcard_readdir) */
+/* A directory entry with its stat data, read in one go (see fatvol_readdir) */
 typedef struct
 {
     char d_name[256];
@@ -126,7 +126,7 @@ typedef struct
 
 typedef struct
 {
-    sdcard_dir_t *dir;
+    fatvol_dir_t *dir;
     pcl_dirent_t ent;
 } PCLDIR;
 
@@ -184,14 +184,17 @@ static bool is_fname_reserved(const char *fname, int length);
 static bool is_fname_encoded(const char *fname);
 
 /*************************************************************************
- * VFS helpers. The FAT VFS only knows its mount root as "/sd/", and keeps
+ * VFS helpers. The FAT VFS only knows its mount root as "/usb/", and keeps
  * the read-only attribute out of st_mode, so both are patched up here.
  *************************************************************************/
 
 static const char *vfs_path(const char *path, char *buf)
 {
-    size_t root = strlen(SDCARD_MOUNT_POINT);
-    if (strcmp(path, SDCARD_MOUNT_POINT) == 0 && root + 2 <= PCL_PATH) {
+    const char *mount = fatvol_mount_point();
+    if (mount == NULL)
+        return path;
+    size_t root = strlen(mount);
+    if (strcmp(path, mount) == 0 && root + 2 <= PCL_PATH) {
         memcpy(buf, path, root);
         buf[root] = HOST_SEPARATOR_CHAR;
         buf[root + 1] = 0;
@@ -217,7 +220,7 @@ static PCLDIR *pcl_opendir(const char *path)
     PCLDIR *d = calloc(1, sizeof(*d));
     if (d == NULL)
         return NULL;
-    d->dir = sdcard_opendir(path);
+    d->dir = fatvol_opendir(path);
     if (d->dir == NULL) {
         free(d);
         return NULL;
@@ -227,9 +230,9 @@ static PCLDIR *pcl_opendir(const char *path)
 
 static pcl_dirent_t *pcl_readdir(PCLDIR *d)
 {
-    sdcard_entry_t e;
+    fatvol_entry_t e;
 
-    if (!sdcard_readdir(d->dir, &e))
+    if (!fatvol_readdir(d->dir, &e))
         return NULL;
 
     strlcpy(d->ent.d_name, e.name, sizeof(d->ent.d_name));
@@ -244,12 +247,12 @@ static pcl_dirent_t *pcl_readdir(PCLDIR *d)
 
 static void pcl_rewinddir(PCLDIR *d)
 {
-    sdcard_rewinddir(d->dir);
+    fatvol_rewinddir(d->dir);
 }
 
 static void pcl_closedir(PCLDIR *d)
 {
-    sdcard_closedir(d->dir);
+    fatvol_closedir(d->dir);
     free(d);
 }
 
@@ -2036,7 +2039,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
 
                 /* Only the protect bit maps to FAT (read-only); hidden and archive are ignored */
                 if (fatr2 & (SA_PROTECT | SA_UNPROTECT)) {
-                    if (sdcard_set_readonly(xpath, (fatr2 & SA_PROTECT) != 0) != ESP_OK) {
+                    if (fatvol_set_readonly(xpath, (fatr2 & SA_PROTECT) != 0) != ESP_OK) {
                         ESP_LOGD(TAG, "CHMOD: failed on '%s'", xpath);
                         device[cunit].status.err = 255;
                     }
