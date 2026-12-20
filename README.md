@@ -8,6 +8,8 @@ drive are served over SIO at standard speed (19200 baud) in two ways at once:
   `H:` handler, as `H1:` and `H2:`, with long file names and real folders and
   no DOS needed. The board can also boot the handler as `D1:` at power-on.
 
+![The ESP32-S3 carrier with a Sony USB floppy drive and the 128x64 OLED](docs/board.jpg)
+
 Units are handed out in the order the devices mount: the first is unit 1
 (`PCL1:` / `H1:`), the next one unit 2.
 
