@@ -27,12 +27,11 @@ static void storage_led(bool on)
 
 static void storage_changed(bool mounted, const char *mount_point)
 {
-    pclink_lock();
+    // Both take the PCLINK lock themselves, so a running SIO command finishes first
     if (mounted)
         pclink_set_link(1, mount_point);
     else
         pclink_reset_link(1);
-    pclink_unlock();
     storage_led(mounted);
     oled_line(1, "PCL1: %s", mounted ? mount_point : "no disk");
     ESP_LOGI(TAG, "PCL1: %s", mounted ? mount_point : "unlinked");
