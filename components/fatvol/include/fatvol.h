@@ -42,3 +42,7 @@ void fatvol_closedir(fatvol_dir_t *dir);
 
 // Logs the root directory of a mounted volume and how long listing it took.
 void fatvol_benchmark(const char *mount_point);
+
+// Free and total space of the volume under a mount point, in KB. The first
+// call after mounting may scan the FAT, later ones use FatFs's cached count.
+esp_err_t fatvol_free_kb(const char *vfs_path, uint32_t *free_kb, uint32_t *total_kb);

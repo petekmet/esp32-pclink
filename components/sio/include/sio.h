@@ -29,8 +29,16 @@ typedef void (*sio_handler_t)(const sio_cmd_t *cmd);
 
 void sio_init(const sio_pins_t *pins);
 
-// Runs forever: waits for command frames and passes those for `device` to `handler`.
-void sio_run(uint8_t device, sio_handler_t handler);
+// One device this board answers as. `enabled` may be NULL (always on); when it
+// returns false the device stays silent, as if it were not on the bus.
+typedef struct {
+    uint8_t device;
+    sio_handler_t handler;
+    bool (*enabled)(void);
+} sio_device_t;
+
+// Runs forever: waits for command frames and passes each to the handler of its device.
+void sio_run(const sio_device_t *devices, size_t count);
 
 void sio_ack(void);
 void sio_nak(void);

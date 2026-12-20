@@ -65,4 +65,15 @@ menu "PCLINK board"
     config PCL_PIN_LED_SD
         int "Storage mounted LED (active low)"
         default -1
+
+    config PCL_NG_BOOT_DEFAULT
+        bool "Boot the H: handler as D1: until the BOOT button turns it off"
+        default y
+        help
+            Answer as D1: at power-on with hng.boot from the flash partition, like
+            pclink-ng's --boot. The BOOT button toggles it and the choice is kept
+            in NVS; turn it off when a real drive or SDX should boot.
+    config PCL_PIN_BOOT_BUTTON
+        int "Button that toggles the D1: boot (active low)"
+        default 0
 endmenu

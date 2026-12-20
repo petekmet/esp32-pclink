@@ -1,10 +1,13 @@
 /*
  * PCLINK for the ESP32-S3 carrier: serves a USB flash stick (or an SD card)
- * to SpartaDOS X as PCL1: over SIO.
+ * to SpartaDOS X as PCL1: over SIO ($6F), and the same volumes to the
+ * pclink-ng H: handler as H1: ($6E), which it can also boot as D1:.
  */
 #include <string.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "ng.h"
+#include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "oled.h"
@@ -44,6 +47,14 @@ static void show_units(void)
     oled_line(1, "A:%s B:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
 }
 
+static void show_boot(void)
+{
+    oled_line(0, "PCL+NG D1:%s", !ng_boot_setting() ? "off" : ng_boot_image_present() ? "on" : "no img");
+}
+
+// A volume to look for a new hng.boot / menu.xex on, done off the USB task
+static const char *volatile s_update_from;
+
 static void storage_changed(bool mounted, const char *mount_point)
 {
     int unit = 0;
@@ -59,10 +70,15 @@ static void storage_changed(bool mounted, const char *mount_point)
         return;
     }
     // set/reset_link take the PCLINK lock themselves, so a running SIO command finishes first
-    if (mounted)
+    if (mounted) {
         pclink_set_link(unit, mount_point);
-    else
+        ng_set_unit(unit, mount_point);
+        if (strcmp(mount_point, "/fd") != 0)
+            s_update_from = mount_point;
+    } else {
         pclink_reset_link(unit);
+        ng_reset_unit(unit);
+    }
     s_unit_mount[unit] = mounted ? mount_point : NULL;
     storage_led(s_unit_mount[1] || s_unit_mount[2]);
     show_units();
@@ -130,6 +146,13 @@ static void line_task(void *arg)
         oled_line(3, "SIO cmds %lu", (unsigned long)edges);
         last = edges;
 
+        const char *update = s_update_from;
+        if (update) {
+            s_update_from = NULL;
+            ng_files_update_from(update);
+            show_boot();
+        }
+
         int64_t busy;
         const char *t = sio_busy_trace(&busy);
         if (t)
@@ -138,9 +161,29 @@ static void line_task(void *arg)
     }
 }
 
+// The BOOT button turns the D1: boot of the H: handler on and off
+static void button_task(void *arg)
+{
+    int last = 1;
+    for (;;) {
+        int level = gpio_get_level(CONFIG_PCL_PIN_BOOT_BUTTON);
+        if (level == 0 && last == 1) {
+            ng_boot_set(!ng_boot_setting());
+            show_boot();
+        }
+        last = level;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
 static void sio_task(void *arg)
 {
-    sio_run(PCLINK_CDEVIC, pclink_handle);
+    static const sio_device_t devices[] = {
+        {PCLINK_CDEVIC, pclink_handle, NULL},
+        {NG_DEVICE, ng_handle, NULL},
+        {NG_DISK1, ng_boot_handle, ng_boot_enabled},
+    };
+    sio_run(devices, sizeof(devices) / sizeof(devices[0]));
 }
 
 void app_main(void)
@@ -157,12 +200,20 @@ void app_main(void)
     gpio_config(&sense);
 #endif
 
-    if (oled_init(CONFIG_PCL_PIN_OLED_SDA, CONFIG_PCL_PIN_OLED_SCL) == ESP_OK) {
-        oled_line(0, "PCLINK $6F");
-        show_units();
+    esp_err_t nvs = nvs_flash_init();
+    if (nvs == ESP_ERR_NVS_NO_FREE_PAGES || nvs == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
     }
 
     pclink_init();
+    ng_init();
+    ng_files_init();
+
+    if (oled_init(CONFIG_PCL_PIN_OLED_SDA, CONFIG_PCL_PIN_OLED_SCL) == ESP_OK) {
+        show_boot();
+        show_units();
+    }
 
     sio_pins_t sio = {
         .tx = CONFIG_PCL_PIN_SIO_TX,
@@ -192,7 +243,16 @@ void app_main(void)
     xTaskCreatePinnedToCore(card_task, "card", 4096, NULL, 5, NULL, 0);
 #endif
 
-    xTaskCreatePinnedToCore(line_task, "lines", 3072, NULL, 3, NULL, 0);
+    xTaskCreatePinnedToCore(line_task, "lines", 4096, NULL, 3, NULL, 0);
+#if CONFIG_PCL_PIN_BOOT_BUTTON >= 0
+    gpio_config_t button = {
+        .pin_bit_mask = 1ULL << CONFIG_PCL_PIN_BOOT_BUTTON,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&button);
+    xTaskCreatePinnedToCore(button_task, "button", 2048, NULL, 3, NULL, 0);
+#endif
     // SIO has hard response deadlines, so it gets the other core and a higher priority
     xTaskCreatePinnedToCore(sio_task, "sio", 8192, NULL, 10, NULL, 1);
 }

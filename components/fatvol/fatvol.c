@@ -179,3 +179,27 @@ void fatvol_benchmark(const char *mount_point)
     int64_t list = esp_timer_get_time() - t;
     ESP_LOGI(TAG, "%s: %d entries listed in %lld ms", mount_point, entries, list / 1000);
 }
+
+esp_err_t fatvol_free_kb(const char *vfs_path, uint32_t *free_kb, uint32_t *total_kb)
+{
+    char path[300];
+    if (!fat_path(vfs_path, path, sizeof(path)))
+        return ESP_ERR_INVALID_ARG;
+    char *colon = strchr(path, ':');
+    if (colon)
+        colon[1] = 0; // f_getfree wants the drive, "0:"
+
+    DWORD free_clusters;
+    FATFS *fs;
+    if (f_getfree(path, &free_clusters, &fs) != FR_OK)
+        return ESP_FAIL;
+#if FF_MAX_SS != FF_MIN_SS
+    uint32_t ss = fs->ssize;
+#else
+    uint32_t ss = FF_MAX_SS;
+#endif
+    uint64_t cluster = (uint64_t)fs->csize * ss;
+    *free_kb = (uint32_t)(free_clusters * cluster / 1024);
+    *total_kb = (uint32_t)((uint64_t)(fs->n_fatent - 2) * cluster / 1024);
+    return ESP_OK;
+}

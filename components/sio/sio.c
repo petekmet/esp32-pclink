@@ -173,14 +173,15 @@ static bool read_command(sio_cmd_t *cmd)
     return true;
 }
 
-void sio_run(uint8_t device, sio_handler_t handler)
+void sio_run(const sio_device_t *devices, size_t count)
 {
     s_task = xTaskGetCurrentTaskHandle();
     ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_IRAM));
     ESP_ERROR_CHECK(gpio_isr_handler_add(s_pins.cmd, cmd_isr, NULL));
 
-    ESP_LOGI(TAG, "listening for device $%02X at %d baud (TX %s)", device, SIO_BAUD,
-             s_pins.tx_invert ? "inverted" : "normal");
+    for (size_t i = 0; i < count; i++)
+        ESP_LOGI(TAG, "listening for device $%02X at %d baud (TX %s)", devices[i].device, SIO_BAUD,
+                 s_pins.tx_invert ? "inverted" : "normal");
 
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -199,14 +200,18 @@ void sio_run(uint8_t device, sio_handler_t handler)
         sio_cmd_t cmd;
         if (!read_command(&cmd))
             continue;
-        if (cmd.device != device) {
+        const sio_device_t *dev = NULL;
+        for (size_t i = 0; i < count && dev == NULL; i++)
+            if (devices[i].device == cmd.device && (devices[i].enabled == NULL || devices[i].enabled()))
+                dev = &devices[i];
+        if (dev == NULL) {
             ESP_LOGD(TAG, "ignored device $%02X cmd %02X", cmd.device, cmd.command);
             continue;
         }
 
         led(true);
         s_busy = true;
-        handler(&cmd);
+        dev->handler(&cmd);
         s_busy = false;
         led(false);
         ESP_LOGI(TAG, "$%02X '%c' aux %02X %02X:%s", cmd.device, cmd.command, cmd.aux1, cmd.aux2, s_trace);
