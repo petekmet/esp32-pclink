@@ -1305,13 +1305,6 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
 
         ESP_LOGD(TAG, "handle %d", handle);
 
-        if ((iodesc[handle].fpmode & 0x10) == 0) {
-            if (fseek(iodesc[handle].fps.file, iodesc[handle].fppos, SEEK_SET)) {
-                ESP_LOGD(TAG, "FWRITE: cannot seek to $%lx (%ld)", iodesc[handle].fppos, iodesc[handle].fppos);
-                device[cunit].status.err = 166;
-            }
-        }
-
         if (!sio_recv_frame(mem, blk_size)) {
             sio_data_nak();
             ESP_LOGD(TAG, "FWRITE: block CRC mismatch");
@@ -1321,6 +1314,18 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
         }
 
         sio_data_ack(); /* ack the block of data */
+
+        /*
+         * Seek only now: fseek() flushes the previous block to the disk, and
+         * on a floppy that waits for the motor. The Atari wants the data
+         * block acked long before that.
+         */
+        if ((iodesc[handle].fpmode & 0x10) == 0) {
+            if (fseek(iodesc[handle].fps.file, iodesc[handle].fppos, SEEK_SET)) {
+                ESP_LOGD(TAG, "FWRITE: cannot seek to $%lx (%ld)", iodesc[handle].fppos, iodesc[handle].fppos);
+                device[cunit].status.err = 166;
+            }
+        }
 
         if (device[cunit].status.err == 1) {
             long rdata;
