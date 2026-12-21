@@ -2,5 +2,6 @@
 nvs,      data, nvs,     0x9000,  0x6000
 phy_init, data, phy,     0xf000,  0x1000
 factory,  app,  factory, 0x10000, 4M
-# H: handler boot image and menu (hng.boot, menu.xex), FAT with wear levelling
+# H: handler boot image and menu (hng.boot, menu.xex) from the pinned pclink-ng
+# release (cmake/pclink_ng.cmake), FAT with wear levelling, written by idf.py flash
 atari,    data, fat,     ,        1M

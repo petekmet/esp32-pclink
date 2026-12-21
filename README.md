@@ -63,8 +63,10 @@ with a cable that doesn't carry 5V.
 
 ## Booting the H: handler
 
-`hng.boot` and `menu.xex` (from pclink-ng's `handler/`, `make`) live on a 1 MB FAT
-partition in the S3's own flash (`atari` in `partitions.csv`). At power-on the
+`hng.boot` and `menu.xex` live on a 1 MB FAT partition in the S3's own flash
+(`atari` in `partitions.csv`). They come from a pinned
+[pclink-ng release](https://github.com/petekmet/pclink-ng/releases): the build
+downloads them (see below) and `idf.py flash` writes the partition with the app. At power-on the
 board answers as `D1:` and serves `hng.boot`, so the Atari boots straight into
 BASIC with `H:` installed. `DOS` then opens the menu.
 
@@ -107,23 +109,33 @@ ESP-IDF v6.1, for example in Docker:
 docker run --rm -v $PWD:/work -w /work -u $(id -u):$(id -g) -e HOME=/tmp espressif/idf:v6.1.1 idf.py build
 ```
 
-The first flash needs the whole image, because of the custom partition table. To
-fill the handler partition as well, make a FAT image of a folder holding
-`hng.boot` and `menu.xex`:
+The build downloads `hng.boot` and `menu.xex` from the pclink-ng release named in
+`cmake/pclink_ng.cmake`, checks their SHA-256 and keeps them in
+`.cache/pclink-ng/<version>/`, so later builds work offline. It packs them into
+`build/atari.bin`, and `idf.py flash` writes it to the `atari` partition together
+with the app:
 
 ```bash
-python $IDF_PATH/components/fatfs/wl_fatfsgen.py handler-files --partition_size 1048576 \
-    --sector_size 4096 --long_name_support --output_file build/atari-partition.img
-cd build && python -m esptool --chip esp32s3 -p /dev/ttyACM0 -b 460800 write-flash @flash_args \
-    0x410000 atari-partition.img
+idf.py -p /dev/ttyACM0 flash
 ```
 
-After that, `write-flash 0x10000 esp32-pclink.bin` updates just the app.
+To try a handler you built yourself, point the build at its folder:
+`idf.py -DPCLINK_NG_DIR=../pclink-ng/handler/build build`
+(`-DPCLINK_NG_DIR=` goes back to the release). To move to a new pclink-ng
+release, change the version and the hashes (from the release's `SHA256SUMS`) in
+`cmake/pclink_ng.cmake`.
+
+`write-flash 0x10000 build/esp32-pclink.bin` updates just the app and keeps the
+handler files in flash.
+
+GitHub Actions builds every push and pull request; a `v*` tag publishes the
+flash files (with `flash-offsets.txt`) as a release.
 
 ## Layout
 
 | Path | What it does |
 | --- | --- |
+| `cmake/pclink_ng.cmake` | Pins the pclink-ng release whose `hng.boot` and `menu.xex` go into flash |
 | `main/main.c` | Starts SIO and storage, assigns units as devices mount, the OLED, the BOOT button |
 | `main/Kconfig.projbuild` | Board pins and options ("PCLINK board") |
 | `partitions.csv` | App, NVS and the `atari` FAT partition for the handler files |
