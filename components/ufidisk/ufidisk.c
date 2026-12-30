@@ -42,7 +42,7 @@ static volatile bool s_quiet;
 
 typedef enum { DIR_NONE, DIR_IN, DIR_OUT } xfer_dir_t;
 
-typedef enum { EV_NEW, EV_GONE } ev_type_t;
+typedef enum { EV_NEW, EV_GONE, EV_CHECK } ev_type_t;
 typedef struct {
     ev_type_t type;
     uint8_t addr;
@@ -75,6 +75,11 @@ static struct {
     char drive[8];
     FATFS *fs;
     uint32_t sectors;
+    // The drive said the disk was changed or taken out. It says so only once,
+    // so from then on every sector access fails until the disk is mounted
+    // afresh: FatFs still holds the old disk's FAT and directory, and must
+    // not write them (say, when a file is closed) onto the new disk.
+    volatile bool changed;
 } s_disk;
 
 /* ---------------------------------------------------------------- USB */
@@ -310,9 +315,23 @@ static void put_be32(uint8_t *p, uint32_t v)
     p[3] = v;
 }
 
+// Remembers a disk change seen on a sector access and has the floppy task drop the mount now
+static void note_change(const sense_t *s)
+{
+    if ((s->key == 0x06 && s->asc == 0x28) || (s->key == 0x02 && s->asc == 0x3A)) {
+        if (!s_disk.changed)
+            ESP_LOGW(TAG, "disk %s during file access", s->key == 0x06 ? "changed" : "removed");
+        s_disk.changed = true;
+        ev_t ev = {.type = EV_CHECK};
+        xQueueSend(s_events, &ev, 0);
+    }
+}
+
 static esp_err_t rw_sectors(bool write, uint8_t *buf, uint32_t lba, uint32_t count)
 {
     while (count) {
+        if (s_disk.changed)
+            return ESP_ERR_INVALID_STATE;
         uint32_t n = count > MAX_SECTORS ? MAX_SECTORS : count;
         uint8_t cdb[12] = {write ? UFI_WRITE10 : UFI_READ10};
         put_be32(cdb + 2, lba);
@@ -330,6 +349,7 @@ static esp_err_t rw_sectors(bool write, uint8_t *buf, uint32_t lba, uint32_t cou
             ESP_LOGW(TAG, "%s sector %lu+%lu failed (%s, sense %02X/%02X/%02X)",
                      write ? "write" : "read", (unsigned long)lba, (unsigned long)n,
                      esp_err_to_name(err), s.key, s.asc, s.ascq);
+            note_change(&s);
             if (err != ESP_ERR_INVALID_RESPONSE || s.key == 0x02 || s.key == 0x06 || s.key == 0x07)
                 break; // gone, no disk, disk changed or write protected: no point retrying
         }
@@ -351,7 +371,7 @@ static DSTATUS fd_init(BYTE pdrv)
 
 static DSTATUS fd_status(BYTE pdrv)
 {
-    return s_drv.gone ? STA_NOINIT : 0;
+    return s_drv.gone || s_disk.changed ? STA_NOINIT : 0;
 }
 
 static DRESULT fd_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
@@ -406,6 +426,7 @@ static void unmount(void)
 
 static void mount(void)
 {
+    s_disk.changed = false;
     uint8_t cdb[12] = {UFI_READ_CAPACITY};
     uint8_t cap[8];
     sense_t s = {0};
@@ -560,6 +581,10 @@ static bool attach(uint8_t addr)
 // Checks the drive: mounts a newly inserted disk, drops one that was taken out
 static void poll_drive(void)
 {
+    if (s_disk.changed && s_disk.mounted) {
+        ESP_LOGI(TAG, "dropping the old disk's mount");
+        unmount();
+    }
     uint8_t cdb[12] = {UFI_TEST_UNIT_READY};
     sense_t s = {0};
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -576,12 +601,15 @@ static void poll_drive(void)
         return;
     }
     if (s.key == 0x06 && s.asc == 0x28) {
-        // Medium may have changed: the next poll mounts whatever is in there now
+        // Medium may have changed: the next poll mounts whatever is in there now.
+        // Latch it first, so files closed by the unmount can't write to the new disk.
         ESP_LOGI(TAG, "disk changed");
+        s_disk.changed = true;
         unmount();
     } else if (s.key == 0x02 && s.asc == 0x3A) {
         if (s_disk.mounted)
             ESP_LOGI(TAG, "disk removed");
+        s_disk.changed = true;
         unmount();
     } else if (s.key != 0x02 || s.asc != 0x04) { // 02/04/xx = becoming ready
         ESP_LOGW(TAG, "TEST UNIT READY: sense %02X/%02X/%02X", s.key, s.asc, s.ascq);
@@ -624,6 +652,8 @@ static void floppy_task(void *arg)
                 ESP_LOGI(TAG, "USB floppy unplugged");
                 unmount();
                 release_device();
+            } else if (ev.type == EV_CHECK && s_drv.dev && !s_drv.gone) {
+                poll_drive();
             }
             continue;
         }

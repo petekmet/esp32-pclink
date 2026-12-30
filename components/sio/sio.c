@@ -70,6 +70,7 @@ static void led(bool on)
 
 static volatile uint32_t s_cmd_edges;
 static volatile bool s_busy;
+static volatile int64_t s_last_end; // when the last handled command finished
 
 static void IRAM_ATTR cmd_isr(void *arg)
 {
@@ -212,6 +213,7 @@ void sio_run(const sio_device_t *devices, size_t count)
         led(true);
         s_busy = true;
         dev->handler(&cmd);
+        s_last_end = esp_timer_get_time();
         s_busy = false;
         led(false);
         ESP_LOGI(TAG, "$%02X '%c' aux %02X %02X:%s", cmd.device, cmd.command, cmd.aux1, cmd.aux2, s_trace);
@@ -301,6 +303,13 @@ void sio_line_stats(uint32_t *cmd_edges, size_t *rx_pending, int *cmd_level, int
     uart_get_buffered_data_len(SIO_UART, rx_pending);
     *cmd_level = gpio_get_level(s_pins.cmd);
     *rx_level = gpio_get_level(s_pins.rx);
+}
+
+int64_t sio_idle_us(void)
+{
+    if (s_busy)
+        return 0;
+    return esp_timer_get_time() - s_last_end;
 }
 
 uint8_t sio_speed_index(void)
