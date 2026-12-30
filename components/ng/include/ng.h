@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "sio.h"
 
 #define NG_DEVICE 0x6E
@@ -25,6 +26,10 @@ void ng_reset_unit(int unit);
 
 // Like pclink_sync(): commits the H: channels written since their last sync
 void ng_sync(void);
+
+// The units that had a file written and closed through H: since the last call,
+// as a bit mask (bit 1 = H1:), so the caller can look at what was saved there.
+uint32_t ng_take_written_units(void);
 
 // SIO handler for device $6E.
 void ng_handle(const sio_cmd_t *cmd);

@@ -24,3 +24,9 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 
 # USB floppy and stick may sit behind a powered hub
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
+
+# WiFi and lwIP stay on core 0; SIO has core 1 to itself
+CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# WiFi and lwIP buffers in PSRAM when internal RAM runs short
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
