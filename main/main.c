@@ -22,6 +22,9 @@
 #endif
 
 #define CARD_POLL_MS 2000
+// Written files are committed to the disk once SIO has been quiet this long,
+// so a burst of writes isn't slowed down and a pulled device loses little
+#define SYNC_IDLE_US (2 * 1000 * 1000)
 
 static const char *TAG = "main";
 
@@ -140,6 +143,11 @@ static void line_task(void *arg)
         if (update) {
             s_update_from = NULL;
             ng_files_update_from(update);
+        }
+
+        if (sio_idle_us() >= SYNC_IDLE_US) {
+            pclink_sync();
+            ng_sync();
         }
 
         int64_t busy;

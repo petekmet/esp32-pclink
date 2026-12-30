@@ -23,6 +23,9 @@ void ng_init(void);
 void ng_set_unit(int unit, const char *mount_point);
 void ng_reset_unit(int unit);
 
+// Like pclink_sync(): commits the H: channels written since their last sync
+void ng_sync(void);
+
 // SIO handler for device $6E.
 void ng_handle(const sio_cmd_t *cmd);
 

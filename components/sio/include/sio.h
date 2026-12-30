@@ -67,3 +67,6 @@ const char *sio_busy_trace(int64_t *busy_us);
 
 // The POKEY divisor index the Atari should use for high speed (standard speed here).
 uint8_t sio_speed_index(void);
+
+// Microseconds since the last command for one of our devices finished, 0 while one runs
+int64_t sio_idle_us(void);

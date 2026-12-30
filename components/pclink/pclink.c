@@ -168,6 +168,8 @@ static const char *const invalid_file_names[] = {
     0};
 
 static IODESC iodesc[16];
+/* handles written since their last sync, see pclink_sync() */
+static bool s_dirty[16];
 static DEVICE device[16]; /* 1 PCLINK device with support for 15 units */
 static PCLDBF pcl_dbf;
 static SemaphoreHandle_t s_lock;
@@ -339,6 +341,28 @@ void pclink_handle(const sio_cmd_t *cmd)
 
 /*************************************************************************/
 
+void pclink_sync(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int h = 0; h < 16; h++) {
+        if (!s_dirty[h])
+            continue;
+        s_dirty[h] = false;
+        FILE *f = iodesc[h].fps.file;
+        if (f == NULL || (iodesc[h].fpmode & 0x10))
+            continue;
+        /* fflush() only hands the data to FatFs; fsync() runs f_sync, which
+         * writes the file's size and FAT chain so a pulled stick keeps it */
+        if (fflush(f) != 0 || fsync(fileno(f)) != 0)
+            ESP_LOGW(TAG, "handle %d: sync failed (errno %d)", h, errno);
+        else
+            ESP_LOGD(TAG, "handle %d: synced", h);
+    }
+    xSemaphoreGive(s_lock);
+}
+
+/*************************************************************************/
+
 bool pclink_has_link(int no)
 {
     if (no < 1 || no > 15) return false;
@@ -354,7 +378,11 @@ void pclink_set_link(int no, const char *dirname)
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
 
-    fps_close(no);
+    /* close what this unit still had open; handle numbers aren't unit numbers */
+    for (int h = 0; h < 16; h++) {
+        if (iodesc[h].fps.file != NULL && iodesc[h].cunit == no)
+            fps_close(h);
+    }
     memset(&device[no].parbuf, 0, sizeof(PARBUF));
 
     strncpy(device[no].dirname, dirname, PCL_PATH - 1);
@@ -639,6 +667,7 @@ static int check_dos_name(char *newpath, pcl_dirent_t *dp, struct stat *sb)
 
 static void fps_close(int i)
 {
+    s_dirty[i] = false;
     if (iodesc[i].fps.file != NULL) {
         if (iodesc[i].fpmode & 0x10)
             pcl_closedir(iodesc[i].fps.dir);
@@ -1345,6 +1374,7 @@ static void do_pclink(uchar devno, uchar ccom, uchar caux1, uchar caux2)
                 /* ignore raw dir writes */
             } else {
                 rdata = fwrite(mem, sizeof(char), blk_size, iodesc[handle].fps.file);
+                s_dirty[handle] = true;
 
                 if ((ulong) rdata != blk_size) {
                     ESP_LOGD(TAG, "FWRITE: cannot write %lu bytes to file", blk_size);
