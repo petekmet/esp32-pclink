@@ -307,6 +307,9 @@ void app_main(void)
 #if CONFIG_PCL_SIO_TX_INVERT
         .tx_invert = true,
 #endif
+#if CONFIG_PCL_SIO_PROC_INVERT
+        .proc_invert = true,
+#endif
     };
     sio_init(&sio);
 

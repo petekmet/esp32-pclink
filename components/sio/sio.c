@@ -93,6 +93,43 @@ static void hold_released(gpio_num_t pin)
     gpio_set_level(pin, 1);
 }
 
+static volatile bool s_proceed;
+
+static void proceed_init(void)
+{
+    if (s_pins.proc == GPIO_NUM_NC)
+        return;
+    if (!s_pins.proc_invert) {
+        proceed_init();
+        return;
+    }
+    // Set the level first so the NPN never turns on while the pin is configured;
+    // the board's base pull-down keeps it off before this runs
+    gpio_set_level(s_pins.proc, 0);
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << s_pins.proc,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_down_en = GPIO_PULLDOWN_ENABLE,
+    };
+    gpio_config(&io);
+    gpio_set_level(s_pins.proc, 0);
+    ESP_LOGI(TAG, "PROCEED on GPIO%d (inverted, push-pull)", s_pins.proc);
+}
+
+void sio_proceed(bool asserted)
+{
+    if (s_pins.proc == GPIO_NUM_NC)
+        return;
+    s_proceed = asserted;
+    // Inverted: high turns the NPN on (line low). Direct: low pulls the line.
+    gpio_set_level(s_pins.proc, s_pins.proc_invert ? asserted : !asserted);
+}
+
+bool sio_proceed_asserted(void)
+{
+    return s_proceed;
+}
+
 void sio_init(const sio_pins_t *pins)
 {
     s_pins = *pins;
@@ -124,7 +161,7 @@ void sio_init(const sio_pins_t *pins)
     };
     ESP_ERROR_CHECK(gpio_config(&cmd));
 
-    hold_released(s_pins.proc);
+    proceed_init();
     hold_released(s_pins.intr);
     hold_released(s_pins.cki);
 
