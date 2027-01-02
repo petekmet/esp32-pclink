@@ -19,6 +19,8 @@ static const char *TAG = "web";
 
 extern const char index_html_start[] asm("_binary_index_html_start");
 extern const char index_html_end[] asm("_binary_index_html_end");
+extern const char font_start[] asm("_binary_atari8x8_woff_start");
+extern const char font_end[] asm("_binary_atari8x8_woff_end");
 
 const webui_config_t *web_cfg;
 static webui_config_t s_cfg;
@@ -203,6 +205,13 @@ static esp_err_t index_get(httpd_req_t *req)
     return httpd_resp_send(req, index_html_start, index_html_end - index_html_start - 1);
 }
 
+static esp_err_t font_get(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "font/woff");
+    httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
+    return httpd_resp_send(req, font_start, font_end - font_start);
+}
+
 static const char *volume_name(const char *mount)
 {
     return strcmp(mount, "/fd") == 0 ? "floppy" : strcmp(mount, "/usb") == 0 ? "stick" : "SD card";
@@ -294,7 +303,9 @@ static void start(void)
     static const httpd_uri_t index_uri = {.uri = "/", .method = HTTP_GET, .handler = index_get};
     static const httpd_uri_t status_uri = {.uri = "/api/status", .method = HTTP_GET, .handler = status_get};
     httpd_register_uri_handler(s_server, &index_uri);
+    static const httpd_uri_t font_uri = {.uri = "/atari8x8.woff", .method = HTTP_GET, .handler = font_get};
     httpd_register_uri_handler(s_server, &status_uri);
+    httpd_register_uri_handler(s_server, &font_uri);
     webfs_register(s_server);
     webota_register(s_server);
 

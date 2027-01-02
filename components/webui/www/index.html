@@ -6,14 +6,17 @@
 <title>Atari PCLINK</title>
 <style>
 :root { --bg:#1d2733; --panel:#263342; --line:#34465a; --text:#e8eef4; --dim:#93a4b6; --acc:#f0a030; --bad:#e05a4f; --ok:#5fbf77; }
+/* The OLED's Atari-style 8x8 font (tools/web_font.py); 16 px draws each pixel as 2x2 */
+@font-face { font-family:"PCLINK Atari 8x8"; src:url(/atari8x8.woff) format("woff"); font-display:block; }
 * { box-sizing:border-box; }
-body { margin:0; font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); }
+body { margin:0; font:16px/1.5 "PCLINK Atari 8x8",ui-monospace,monospace; background:var(--bg); color:var(--text);
+  -webkit-font-smoothing:none; -moz-osx-font-smoothing:grayscale; font-smooth:never; }
 header { display:flex; flex-wrap:wrap; align-items:baseline; gap:.3em 1em; padding:.8em 1em; background:#131a22; border-bottom:3px solid var(--acc); }
-header h1 { margin:0; font-size:1.25em; letter-spacing:.04em; }
-header span { color:var(--dim); font-size:.9em; }
+header h1 { margin:0; font-size:24px; font-weight:normal; }
+header span { color:var(--dim); }
 main { max-width:980px; margin:0 auto; padding:1em; }
 section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:1em; margin-bottom:1em; }
-h2 { margin:0 0 .6em; font-size:1.05em; }
+h2 { margin:0 0 .6em; font-size:16px; font-weight:normal; color:var(--acc); }
 button, .btn { font:inherit; background:#344b63; color:var(--text); border:1px solid #46617d; border-radius:5px; padding:.3em .8em; cursor:pointer; }
 button:hover, .btn:hover { background:#3e5a77; }
 button.acc { background:var(--acc); border-color:var(--acc); color:#1b1b1b; }
@@ -24,19 +27,20 @@ button:disabled { opacity:.5; cursor:default; }
 .crumbs { margin:.2em 0 .8em; word-break:break-all; }
 .crumbs a { color:var(--acc); cursor:pointer; text-decoration:none; }
 .bar { display:flex; gap:.5em; flex-wrap:wrap; align-items:center; margin-bottom:.6em; }
-.bar .grow { flex:1; color:var(--dim); font-size:.9em; }
+.bar .grow { flex:1; color:var(--dim); }
 table { width:100%; border-collapse:collapse; }
 td, th { padding:.35em .4em; border-bottom:1px solid var(--line); text-align:left; }
-th { color:var(--dim); font-weight:normal; font-size:.85em; }
+th { color:var(--dim); font-weight:normal; }
 td.n { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
-td.d { color:var(--dim); white-space:nowrap; font-size:.9em; }
+td.d { color:var(--dim); white-space:nowrap; }
 td.a { text-align:right; white-space:nowrap; }
-td.a button { padding:.1em .5em; font-size:.85em; }
+td.a button { padding:.1em .5em; }
 .name a { color:var(--text); cursor:pointer; text-decoration:none; }
-.name a.dir { color:var(--acc); font-weight:600; }
+.name a.dir { color:var(--acc); }
+.name { word-break:break-all; }
 #drop { border:2px dashed var(--line); border-radius:8px; padding:.8em; text-align:center; color:var(--dim); margin-top:.8em; }
 #drop.over { border-color:var(--acc); color:var(--text); }
-.job { display:flex; gap:.6em; align-items:center; font-size:.9em; margin-top:.3em; }
+.job { display:flex; gap:.6em; align-items:center; margin-top:.3em; }
 .job .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 progress { width:140px; accent-color:var(--acc); }
 .msg { margin-top:.6em; min-height:1.2em; }

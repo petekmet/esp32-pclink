@@ -173,7 +173,9 @@ on core 1.
 
 Once WiFi has connected, the board serves a page at **http://esp32-pclink.local/**
 (mDNS; or its IP address, which the OLED shows on line 1 for 2 s in every 8, and
-the serial log prints). It has no password, so use it on a home network only.
+the serial log prints). It has no password, so use it on a home network only. The page is drawn in the
+same Atari-style 8x8 font as the OLED, as a 2.5 KB web font made by
+`tools/web_font.py`.
 
 **Files:** one tab for each disk (the stick and the floppy in the drive). Open
 folders, download a file by clicking it, upload files with the button or by
@@ -262,6 +264,7 @@ flash files (with `flash-offsets.txt`) as a release.
 | `components/webui` | The web page: file manager, firmware and handler-file updates, rollback, mDNS |
 | `components/status` | The last SIO operation, as the handlers report it, for the display |
 | `tools/atari_font.py` | Draws the font, or converts an Atari `.fnt` character set |
+| `tools/web_font.py` | Makes the web page's font (`components/webui/www/atari8x8.woff`) from the OLED font |
 
 ## Differences from RespeQt (PCLINK)
 
