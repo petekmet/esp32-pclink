@@ -320,7 +320,7 @@ static void wifi_task(void *arg)
 
 /* ------------------------------------------------------------------ API */
 
-void netwifi_init(void)
+void netwifi_init(bool start)
 {
     s_lock = xSemaphoreCreateMutex();
     s_scan_done = xSemaphoreCreateBinary();
@@ -332,7 +332,11 @@ void netwifi_init(void)
     const esp_timer_create_args_t t = {.callback = retry_fired, .name = "wifi_retry"};
     ESP_ERROR_CHECK(esp_timer_create(&t, &s_retry_timer));
     xTaskCreatePinnedToCore(wifi_task, "wifi_ctl", 4096, NULL, 4, &s_task, 0);
-    if (s_cfg.enabled && s_cfg.ssid[0])
+    if (s_cfg.enabled && s_cfg.ssid[0] && !start) {
+        s_state = NETWIFI_HELD;
+        ESP_LOGW(TAG, "not started: the board reset itself while WiFi was on. A changed " NETWIFI_CONFIG_FILE
+                      " or a power cycle starts it again");
+    } else if (s_cfg.enabled && s_cfg.ssid[0])
         xTaskNotify(s_task, REQ_APPLY, eSetBits);
     else
         ESP_LOGI(TAG, "%s", s_cfg.enabled ? "no network set: put a " NETWIFI_CONFIG_FILE " on a disk" : "off");

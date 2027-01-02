@@ -268,7 +268,7 @@ void webota_tick(bool server_up)
     up_s = server_up ? up_s + 1 : 0;
     netwifi_state_t wifi = netwifi_state();
 
-    if (up_s >= CONFIRM_AFTER_S || wifi == NETWIFI_OFF || wifi == NETWIFI_NOT_SET) {
+    if (up_s >= CONFIRM_AFTER_S || wifi == NETWIFI_OFF || wifi == NETWIFI_NOT_SET || wifi == NETWIFI_HELD) {
         // WiFi off or not set: nothing to test it by, keep it
         esp_ota_mark_app_valid_cancel_rollback();
         s_pending = false;

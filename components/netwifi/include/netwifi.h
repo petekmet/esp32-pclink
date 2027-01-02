@@ -19,6 +19,7 @@
 typedef enum {
     NETWIFI_OFF,        // turned off in WIFI.TXT
     NETWIFI_NOT_SET,    // no network set yet
+    NETWIFI_HELD,       // not started this time: the board reset itself while it was on
     NETWIFI_CONNECTING, // joining, or waiting to try again
     NETWIFI_CONNECTED,  // has an IP address
 } netwifi_state_t;
@@ -31,9 +32,10 @@ typedef struct {
     uint8_t bssid[6];
 } netwifi_info_t;
 
-// Reads the stored settings, sets the time zone and starts WiFi when a network is set.
+// Reads the stored settings, sets the time zone and starts WiFi when a network
+// is set, unless start is false (then only a changed WIFI.TXT starts it).
 // Needs NVS. Call from core 0, so WiFi's interrupts stay off the SIO core.
-void netwifi_init(void);
+void netwifi_init(bool start);
 
 // Reads WIFI.TXT from the root of a mounted volume, if there is one, and
 // applies and stores what changed. Returns true when a file was read.

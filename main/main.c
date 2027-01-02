@@ -9,7 +9,9 @@
 #include <strings.h>
 #include <time.h>
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "fujinet.h"
 #include "netwifi.h"
 #include "ng.h"
@@ -34,6 +36,47 @@
 #define SYNC_IDLE_US (2 * 1000 * 1000)
 
 static const char *TAG = "main";
+
+/*
+ * Resets the board did to itself (a crash, a watchdog, a brownout), counted in
+ * RTC memory across them. After two in a row WiFi is not started, so SIO, the
+ * disks and the display keep working whatever WiFi does. A power cycle or a
+ * minute up clears the count; a changed WIFI.TXT starts WiFi anyway.
+ */
+#define RESET_MAGIC 0x5043524Cu
+#define RESETS_HOLD_WIFI 2
+#define STABLE_AFTER_S 60
+static RTC_NOINIT_ATTR uint32_t s_reset_magic, s_bad_resets;
+static const char *s_reset_text; // what reset the board, NULL after a normal start
+
+static bool count_resets(void)
+{
+    esp_reset_reason_t r = esp_reset_reason();
+    switch (r) {
+        case ESP_RST_PANIC:
+            s_reset_text = "crash";
+            break;
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+            s_reset_text = "watchdog";
+            break;
+        case ESP_RST_BROWNOUT:
+            s_reset_text = "brownout";
+            break;
+        default:
+            s_reset_text = NULL;
+    }
+    if (s_reset_magic != RESET_MAGIC || s_reset_text == NULL) {
+        s_reset_magic = RESET_MAGIC;
+        s_bad_resets = 0;
+    }
+    if (s_reset_text) {
+        s_bad_resets++;
+        ESP_LOGW(TAG, "reset by %s (%lu in a row)", s_reset_text, (unsigned long)s_bad_resets);
+    }
+    return s_bad_resets < RESETS_HOLD_WIFI;
+}
 
 static void storage_led(bool on)
 {
@@ -197,6 +240,8 @@ static void line_task(void *arg)
         }
 
         webui_tick();
+        if (tick == STABLE_AFTER_S)
+            s_bad_resets = 0;
 
         int64_t busy;
         const char *t = sio_busy_trace(&busy);
@@ -273,6 +318,8 @@ static void display_task(void *arg)
             struct tm tm;
             localtime_r(&now, &tm);
             oled_line(2, false, "Atari %-3s  %02d:%02d", power, tm.tm_hour, tm.tm_min);
+        } else if (wifi == NETWIFI_HELD) {
+            oled_line(2, false, "Atari %-3s %6s", power, "nowifi");
         } else if (wifi == NETWIFI_CONNECTING || wifi == NETWIFI_CONNECTED) {
             oled_line(2, false, "Atari %-3s %6s", power, wifi == NETWIFI_CONNECTED ? "time.." : "wifi..");
         } else {
@@ -282,7 +329,11 @@ static void display_task(void *arg)
         status_t st;
         status_get(&st);
         if (st.seq == 0) {
-            oled_line(3, false, "%s", "idle");
+            // After a reset the board did to itself, what it was, for a while
+            if (s_reset_text && tick < 5 * 60 * 5)
+                oled_line(3, false, "reset: %s", s_reset_text);
+            else
+                oled_line(3, false, "%s", "idle");
             show_file("");
             oled_line(6, false, "%s", "");
             oled_bar(7, 0, 0);
@@ -359,16 +410,15 @@ void app_main(void)
         nvs_flash_init();
     }
 
-    // WiFi's tasks and interrupts go on this core (0), away from SIO
-    netwifi_init();
-    static const webui_config_t web = {.file_written = web_file_written, .before_restart = web_before_restart};
-    webui_init(&web);
+    bool wifi = count_resets();
 
     pclink_init();
     ng_init();
     ng_files_init();
 
     bool display = oled_init(CONFIG_PCL_PIN_OLED_SDA, CONFIG_PCL_PIN_OLED_SCL) == ESP_OK;
+    if (display)
+        oled_line(0, true, "%-16s", "PCL+NG starting");
 
     sio_pins_t sio = {
         .tx = CONFIG_PCL_PIN_SIO_TX,
@@ -397,6 +447,12 @@ void app_main(void)
     ESP_ERROR_CHECK(sdcard_init(&sd));
     xTaskCreatePinnedToCore(card_task, "card", 4096, NULL, 5, NULL, 0);
 #endif
+
+    // WiFi last, once SIO, the disks and the display are set up. Its tasks and
+    // interrupts go on this core (0), away from SIO.
+    netwifi_init(wifi);
+    static const webui_config_t web = {.file_written = web_file_written, .before_restart = web_before_restart};
+    webui_init(&web);
 
     xTaskCreatePinnedToCore(line_task, "lines", 4096, NULL, 3, NULL, 0);
     if (display)
