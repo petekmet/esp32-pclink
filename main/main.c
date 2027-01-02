@@ -2,10 +2,15 @@
  * PCLINK for the ESP32-S3 carrier: serves a USB flash stick (or an SD card)
  * to SpartaDOS X as PCL1: over SIO ($6F), and the same volumes to the
  * pclink-ng H: handler as H1: ($6E), which it can also boot as D1:.
+ * With WiFi set up, it also keeps the time from the internet, serves it as an
+ * APE clock ($45) and answers FujiNet's network setup commands ($70).
  */
 #include <string.h>
+#include <time.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "fujinet.h"
+#include "netwifi.h"
 #include "ng.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
@@ -48,6 +53,8 @@ static const char *unit_name(const char *mount_point)
 
 // A volume to look for a new hng.boot / menu.xex on, done off the USB task
 static const char *volatile s_update_from;
+// Volumes to look for a WIFI.TXT on, by unit
+static const char *volatile s_wifi_from[UNITS + 1];
 
 static void storage_changed(bool mounted, const char *mount_point)
 {
@@ -67,6 +74,7 @@ static void storage_changed(bool mounted, const char *mount_point)
     if (mounted) {
         pclink_set_link(unit, mount_point);
         ng_set_unit(unit, mount_point);
+        s_wifi_from[unit] = mount_point;
         if (strcmp(mount_point, "/fd") != 0)
             s_update_from = mount_point;
     } else {
@@ -148,6 +156,18 @@ static void line_task(void *arg)
         if (sio_idle_us() >= SYNC_IDLE_US) {
             pclink_sync();
             ng_sync();
+            // WIFI.TXT is read when its disk mounts, and after a file is saved
+            // through H: there, so it can be written from BASIC. Both wait for SIO to be idle.
+            uint32_t written = ng_take_written_units();
+            for (int u = 1; u <= UNITS; u++) {
+                const char *wifi = s_wifi_from[u];
+                if (wifi == NULL && (written & (1u << u)))
+                    wifi = s_unit_mount[u];
+                if (wifi) {
+                    s_wifi_from[u] = NULL;
+                    netwifi_config_from(wifi);
+                }
+            }
         }
 
         int64_t busy;
@@ -162,7 +182,8 @@ static void line_task(void *arg)
  * The 128x64 display, 16 x 8 characters:
  *   0  PCL+NG D1:on       title, inverse; D1: boot of the H: handler
  *   1  1:stick 2:floppy   what each unit (PCL1:/H1:, PCL2:/H2:) serves
- *   2  Atari on   1234    Atari power and SIO commands seen
+ *   2  Atari on  14:05    Atari power, and the time once WiFi has set it
+ *                         (SIO commands seen until then, or WiFi's state)
  *   3  H1   READ    OK    unit, last operation and its result
  *   4  GAMES/LEMMINGS.    the file or folder it was about,
  *   5  XEX                over two lines, the end kept when longer
@@ -210,7 +231,18 @@ static void display_task(void *arg)
         int cmd, data;
         sio_line_stats(&edges, &rx, &cmd, &data);
         int atari = atari_on();
-        oled_line(2, false, "Atari %-3s %6lu", atari < 0 ? "?" : atari ? "on" : "off", (unsigned long)(edges % 1000000));
+        const char *power = atari < 0 ? "?" : atari ? "on" : "off";
+        netwifi_state_t wifi = netwifi_state();
+        if (netwifi_time_valid()) {
+            time_t now = time(NULL);
+            struct tm tm;
+            localtime_r(&now, &tm);
+            oled_line(2, false, "Atari %-3s  %02d:%02d", power, tm.tm_hour, tm.tm_min);
+        } else if (wifi == NETWIFI_CONNECTING || wifi == NETWIFI_CONNECTED) {
+            oled_line(2, false, "Atari %-3s %6s", power, wifi == NETWIFI_CONNECTED ? "time.." : "wifi..");
+        } else {
+            oled_line(2, false, "Atari %-3s %6lu", power, (unsigned long)(edges % 1000000));
+        }
 
         status_t st;
         status_get(&st);
@@ -266,6 +298,8 @@ static void sio_task(void *arg)
         {PCLINK_CDEVIC, pclink_handle, NULL},
         {NG_DEVICE, ng_handle, NULL},
         {NG_DISK1, ng_boot_handle, ng_boot_enabled},
+        {FUJINET_DEVICE, fujinet_handle, NULL},
+        {CLOCK_DEVICE, clock_handle, clock_enabled},
     };
     sio_run(devices, sizeof(devices) / sizeof(devices[0]));
 }
@@ -289,6 +323,9 @@ void app_main(void)
         nvs_flash_erase();
         nvs_flash_init();
     }
+
+    // WiFi's tasks and interrupts go on this core (0), away from SIO
+    netwifi_init();
 
     pclink_init();
     ng_init();

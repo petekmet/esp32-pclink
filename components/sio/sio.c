@@ -97,6 +97,31 @@ void sio_init(const sio_pins_t *pins)
 {
     s_pins = *pins;
 
+    gpio_config_t cmd = {
+        .pin_bit_mask = 1ULL << s_pins.cmd,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .intr_type = GPIO_INTR_NEGEDGE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&cmd));
+
+    hold_released(s_pins.proc);
+    hold_released(s_pins.intr);
+    hold_released(s_pins.cki);
+
+    if (s_pins.led != GPIO_NUM_NC) {
+        gpio_config_t io = {.pin_bit_mask = 1ULL << s_pins.led, .mode = GPIO_MODE_OUTPUT};
+        gpio_config(&io);
+        led(false);
+    }
+}
+
+static volatile bool s_uart_ready;
+
+// Installed from the SIO task, so the UART interrupt runs on the SIO core and
+// not on core 0 next to WiFi, USB and the display
+static void uart_setup(void)
+{
     uart_config_t cfg = {
         .baud_rate = SIO_BAUD,
         .data_bits = UART_DATA_8_BITS,
@@ -115,24 +140,7 @@ void sio_init(const sio_pins_t *pins)
     // Hand received bytes to the driver after 2 idle symbols, not the default 10,
     // so the command frame is read well inside the ACK deadline
     ESP_ERROR_CHECK(uart_set_rx_timeout(SIO_UART, 2));
-
-    gpio_config_t cmd = {
-        .pin_bit_mask = 1ULL << s_pins.cmd,
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .intr_type = GPIO_INTR_NEGEDGE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&cmd));
-
-    hold_released(s_pins.proc);
-    hold_released(s_pins.intr);
-    hold_released(s_pins.cki);
-
-    if (s_pins.led != GPIO_NUM_NC) {
-        gpio_config_t io = {.pin_bit_mask = 1ULL << s_pins.led, .mode = GPIO_MODE_OUTPUT};
-        gpio_config(&io);
-        led(false);
-    }
+    s_uart_ready = true;
 }
 
 static bool wait_cmd_released(void)
@@ -177,6 +185,7 @@ static bool read_command(sio_cmd_t *cmd)
 void sio_run(const sio_device_t *devices, size_t count)
 {
     s_task = xTaskGetCurrentTaskHandle();
+    uart_setup();
     ESP_ERROR_CHECK(gpio_install_isr_service(ESP_INTR_FLAG_IRAM));
     ESP_ERROR_CHECK(gpio_isr_handler_add(s_pins.cmd, cmd_isr, NULL));
 
@@ -300,7 +309,9 @@ const char *sio_busy_trace(int64_t *busy_us)
 void sio_line_stats(uint32_t *cmd_edges, size_t *rx_pending, int *cmd_level, int *rx_level)
 {
     *cmd_edges = s_cmd_edges;
-    uart_get_buffered_data_len(SIO_UART, rx_pending);
+    *rx_pending = 0;
+    if (s_uart_ready)
+        uart_get_buffered_data_len(SIO_UART, rx_pending);
     *cmd_level = gpio_get_level(s_pins.cmd);
     *rx_level = gpio_get_level(s_pins.rx);
 }

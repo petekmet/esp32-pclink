@@ -7,6 +7,9 @@ drive are served over SIO at standard speed (19200 baud) in two ways at once:
 - **pclink-ng (`$6E`)** for the [pclink-ng](https://github.com/petekmet/pclink-ng)
   `H:` handler, as `H1:` and `H2:`, with long file names and real folders and
   no DOS needed. The board can also boot the handler as `D1:` at power-on.
+- **WiFi and a clock:** it keeps the time from the internet for file dates, the
+  OLED and an APE-style clock (`$45`), and answers FujiNet's WiFi setup commands
+  (`$70`). See [WiFi, clock and FujiNet](#wifi-clock-and-fujinet).
 
 ![The ESP32-S3 carrier with a Sony USB floppy drive and the 128x64 OLED](docs/board.jpg)
 
@@ -31,7 +34,7 @@ ESP32-S3-N16R8 perfboard carrier):
 
 The pclink-ng server answers byte for byte like the Python reference server
 (checked on a 253-command session, and 918 XEX files through xexfix). Not ported:
-DOS 2 disk images (ATR) as `H:` units, and the APE time device.
+DOS 2 disk images (ATR) as `H:` units.
 
 Known limits:
 
@@ -86,7 +89,7 @@ in an Atari-style 8x8 font:
 | --- | --- |
 | 0 | Title, inverse: whether `D1:` boots the H: handler (`on`, `off`, `no img`) |
 | 1 | What unit 1 and 2 serve (`PCL1:`/`H1:`, `PCL2:`/`H2:`): `stick`, `floppy`, `sd` or `-` |
-| 2 | Atari power and the count of SIO commands seen |
+| 2 | Atari power, and the time once WiFi has set it (before that `wifi..` or `time..` while it connects, or the count of SIO commands seen without WiFi) |
 | 3 | The unit of the last operation (`PCL1`, `H2`, `D1`), the operation, and `OK`, `EOF` or the error (`E170`) |
 | 4-5 | The file or folder it was about: the folder above the name when it doesn't fit one line |
 | 6-7 | Position and length in the open file, and the same as a bar |
@@ -100,6 +103,67 @@ The font is drawn in `tools/atari_font.py`, which writes
 `components/oled/font_atari8x8.h`. To use another character set instead, for
 example a dump of your own Atari's ROM font, give it a 1024-byte `.fnt` file:
 `tools/atari_font.py --fnt atari.fnt`.
+
+## WiFi, clock and FujiNet
+
+WiFi is optional: until a network is set it stays off, and everything else works
+as before. Once set, the board stays connected, reconnects on its own, and sets
+its clock from NTP (once an hour). The ESP32-S3 joins 2.4 GHz networks only.
+
+**Setting it up:** put a `WIFI.TXT` in the root of the USB stick or a floppy:
+
+```
+SSID=My network
+PASSWORD=my secret
+TZ=Europe/Prague
+```
+
+The board reads it when the disk mounts, and again after a file is saved through
+`H:` on that disk, so it can also be written from BASIC:
+
+```basic
+10 OPEN #1,8,0,"H:WIFI.TXT"
+20 PRINT #1;"SSID=My network"
+30 PRINT #1;"PASSWORD=my secret"
+40 PRINT #1;"TZ=Europe/Prague"
+50 CLOSE #1
+```
+
+The settings are kept in NVS, so the file can be deleted afterwards. Lines end in
+LF, CR LF or the Atari's EOL; keys are not case sensitive, `#` starts a comment, and
+quotes keep spaces at the ends of a value. The keys:
+
+| Key | Value |
+| --- | --- |
+| `SSID` | The network name. A file with `SSID` but no `PASSWORD` sets an open network. |
+| `PASSWORD` | The WPA2/WPA3 passphrase. |
+| `TZ` | A zone name such as `Europe/Prague`, `Europe/London`, `America/New_York`, `UTC` (the list is in `components/netwifi/wificonf.c`), or a POSIX TZ string such as `CET-1CEST,M3.5.0,M10.5.0/3`. Default `UTC`. |
+| `NTP` | The time server, default `pool.ntp.org`. |
+| `WIFI` | `off` turns WiFi off and keeps the settings; `on` turns it back on. |
+
+The log shows what was read, without the password. The password is stored
+unencrypted in the board's flash.
+
+**What uses it:**
+
+- **File dates:** files saved through `H:` get the real date and time, and so do
+  files saved through `PCL:` unless SDX sends a date of its own.
+- **The OLED** shows the time on line 2.
+- **The clock device `$45`:** APETIME (`$93`, and `$9A`) returns the local date and
+  time, for SDX's `APETIME`, the BW-DOS and MyDOS APE clock drivers, and pclink-ng's
+  `CLOCK.LST`. It answers only once the time is set, so a PC server on the same bus
+  still can before that.
+- **FujiNet's `$70` commands** for the network: scan (`$FD`), scan result (`$FC`),
+  set SSID (`$FB`), get SSID (`$FE`), WiFi status (`$FA`), WiFi enabled (`$EA`),
+  adapter config (`$E8`, and the extended `$C4`) and `?`. So FujiNet programs can
+  join a network and show its address. A network set this way is stored too. Get
+  SSID returns the name only, never the password. Everything else of FujiNet
+  (disk slots, TNFS hosts, `N:`) is not there yet and gets a NAK.
+
+These were written from the protocol as FujiNet's firmware answers it
+(github.com/FujiNetWIFI/fujinet-firmware); no code is taken from it. WiFi, lwIP and
+the UART interrupt are kept on separate cores: WiFi on core 0, SIO and its UART
+on core 1.
 
 ## Build and flash
 
