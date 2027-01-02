@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atari PCLINK</title>
+<style>
+:root { --bg:#1d2733; --panel:#263342; --line:#34465a; --text:#e8eef4; --dim:#93a4b6; --acc:#f0a030; --bad:#e05a4f; --ok:#5fbf77; }
+/* The OLED's Atari-style 8x8 font (tools/web_font.py); 16 px draws each pixel as 2x2 */
+@font-face { font-family:"PCLINK Atari 8x8"; src:url(/atari8x8.woff) format("woff"); font-display:block; }
+* { box-sizing:border-box; }
+body { margin:0; font:16px/1.5 "PCLINK Atari 8x8",ui-monospace,monospace; background:var(--bg); color:var(--text);
+  -webkit-font-smoothing:none; -moz-osx-font-smoothing:grayscale; font-smooth:never; }
+header { display:flex; flex-wrap:wrap; align-items:baseline; gap:.3em 1em; padding:.8em 1em; background:#131a22; border-bottom:3px solid var(--acc); }
+header h1 { margin:0; font-size:24px; font-weight:normal; }
+header span { color:var(--dim); }
+main { max-width:980px; margin:0 auto; padding:1em; }
+section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:1em; margin-bottom:1em; }
+h2 { margin:0 0 .6em; font-size:16px; font-weight:normal; color:var(--acc); }
+button, .btn { font:inherit; background:#344b63; color:var(--text); border:1px solid #46617d; border-radius:5px; padding:.3em .8em; cursor:pointer; }
+button:hover, .btn:hover { background:#3e5a77; }
+button.acc { background:var(--acc); border-color:var(--acc); color:#1b1b1b; }
+button.bad { background:transparent; border-color:var(--bad); color:var(--bad); }
+button:disabled { opacity:.5; cursor:default; }
+.tabs { display:flex; gap:.4em; margin-bottom:.8em; flex-wrap:wrap; }
+.tabs button.on { background:var(--acc); border-color:var(--acc); color:#1b1b1b; }
+.crumbs { margin:.2em 0 .8em; word-break:break-all; }
+.crumbs a { color:var(--acc); cursor:pointer; text-decoration:none; }
+.bar { display:flex; gap:.5em; flex-wrap:wrap; align-items:center; margin-bottom:.6em; }
+.bar .grow { flex:1; color:var(--dim); }
+table { width:100%; border-collapse:collapse; }
+td, th { padding:.35em .4em; border-bottom:1px solid var(--line); text-align:left; }
+th { color:var(--dim); font-weight:normal; }
+td.n { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+td.d { color:var(--dim); white-space:nowrap; }
+td.a { text-align:right; white-space:nowrap; }
+td.a button { padding:.1em .5em; }
+.name a { color:var(--text); cursor:pointer; text-decoration:none; }
+.name a.dir { color:var(--acc); }
+.name { word-break:break-all; }
+#drop { border:2px dashed var(--line); border-radius:8px; padding:.8em; text-align:center; color:var(--dim); margin-top:.8em; }
+#drop.over { border-color:var(--acc); color:var(--text); }
+.job { display:flex; gap:.6em; align-items:center; margin-top:.3em; }
+.job .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+progress { width:140px; accent-color:var(--acc); }
+.msg { margin-top:.6em; min-height:1.2em; }
+.err { color:var(--bad); } .ok { color:var(--ok); }
+.kv { display:grid; grid-template-columns:max-content 1fr; gap:.2em 1em; margin-bottom:.8em; }
+.kv div:nth-child(odd) { color:var(--dim); }
+.empty { color:var(--dim); padding:1em 0; text-align:center; }
+input[type=file] { display:none; }
+@media (max-width:600px) { td.d, th.d { display:none; } }
+</style>
+</head>
+<body>
+<header><h1>ATARI PCLINK</h1><span id="ver"></span><span id="clock"></span></header>
+<main>
+<section>
+  <h2>Files</h2>
+  <div class="tabs" id="tabs"></div>
+  <div class="crumbs" id="crumbs"></div>
+  <div class="bar">
+    <label class="btn" for="pick">Upload files</label><input type="file" id="pick" multiple>
+    <button id="mkdir">New folder</button>
+    <button id="reload">Refresh</button>
+    <span class="grow" id="free"></span>
+  </div>
+  <table><thead><tr><th>Name</th><th class="n">Size</th><th class="d">Date</th><th></th></tr></thead>
+  <tbody id="list"></tbody></table>
+  <div id="drop">Drop files here to upload them to this folder</div>
+  <div id="jobs"></div>
+  <div class="msg" id="fmsg"></div>
+</section>
+
+<section>
+  <h2>Updates</h2>
+  <div class="kv" id="fw"></div>
+  <div class="bar">
+    <label class="btn" for="fwpick">Install firmware (.bin)</label><input type="file" id="fwpick" accept=".bin">
+    <button id="prev" style="display:none"></button>
+    <button id="restart">Restart</button>
+  </div>
+  <div class="bar">
+    <label class="btn" for="atpick">Install hng.boot / menu.xex</label><input type="file" id="atpick" multiple>
+  </div>
+  <div id="ujobs"></div>
+  <div class="msg" id="umsg"></div>
+</section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let vols = [], cur = null, status = null;
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function size(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
+function date(t) {
+  if (!t) return "";
+  const d = new Date(t * 1000), p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+function say(el, text, cls) { el.textContent = text || ""; el.className = "msg " + (cls || ""); }
+function q(o) { return Object.keys(o).map(k => k + "=" + encodeURIComponent(o[k])).join("&"); }
+async function api(method, url, body) {
+  const r = await fetch(url, {method, body});
+  let j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) { const e = new Error(j.error || ("HTTP " + r.status)); e.status = r.status; throw e; }
+  return j;
+}
+function join(dir, name) { return dir.replace(/\/$/, "") + "/" + name; }
+function volOf(path) { return vols.find(v => path === v.path || path.startsWith(v.path + "/")); }
+
+/* -------------------------------------------------------------- status */
+async function loadStatus() {
+  status = await api("GET", "/api/status");
+  $("ver").textContent = "firmware " + status.version;
+  $("clock").textContent = status.time ? "board time " + date(status.time) : "";
+  const newVols = status.volumes;
+  const changed = JSON.stringify(newVols) !== JSON.stringify(vols);
+  vols = newVols;
+  if (changed) {
+    $("tabs").innerHTML = "";
+    for (const v of vols) {
+      const b = document.createElement("button");
+      b.textContent = v.name + " (unit " + v.unit + ")";
+      b.onclick = () => open(v.path);
+      b.dataset.path = v.path;
+      $("tabs").appendChild(b);
+    }
+    if (!vols.length) { cur = null; $("list").innerHTML = ""; $("crumbs").textContent = ""; $("free").textContent = "";
+      say($("fmsg"), "No disk in the drive and no stick plugged in."); }
+    else if (!cur || !volOf(cur)) open(vols[0].path);
+  }
+  showFw();
+}
+
+function showFw() {
+  const s = status, rows = [
+    ["Running", s.version + " (" + s.slot + ", " + s.slot_state + ")"],
+    ["Other slot", s.other_version ? s.other_version + (s.other_failed ? " (failed to start)" : "") : "empty"],
+    ["hng.boot", s.hng_boot ? size(s.hng_boot) : "missing"],
+    ["menu.xex", s.menu_xex ? size(s.menu_xex) : "missing"],
+  ];
+  if (s.pending) rows.splice(1, 0, ["", "New firmware on trial: it is kept after 30 s online, or rolled back"]);
+  $("fw").innerHTML = rows.map(r => "<div>" + esc(r[0]) + "</div><div>" + esc(r[1]) + "</div>").join("");
+  const p = $("prev");
+  p.style.display = s.other_version && !s.other_failed ? "" : "none";
+  p.textContent = "Go back to " + (s.other_version || "");
+}
+
+/* --------------------------------------------------------------- files */
+async function open(path) {
+  cur = path;
+  for (const b of $("tabs").children) b.classList.toggle("on", volOf(path) && b.dataset.path === volOf(path).path);
+  const v = volOf(path);
+  const parts = path.slice(v.path.length).split("/").filter(Boolean);
+  let acc = v.path, html = '<a data-p="' + esc(v.path) + '">' + esc(v.name) + "</a>";
+  for (const p of parts) { acc += "/" + p; html += ' / <a data-p="' + esc(acc) + '">' + esc(p) + "</a>"; }
+  $("crumbs").innerHTML = html;
+  for (const a of $("crumbs").querySelectorAll("a")) a.onclick = () => open(a.dataset.p);
+  $("list").innerHTML = '<tr><td colspan="4" class="empty">Reading…</td></tr>';
+  say($("fmsg"), "");
+  let j;
+  try { j = await api("GET", "/api/list?" + q({path})); }
+  catch (e) { $("list").innerHTML = ""; say($("fmsg"), e.message, "err"); if (e.status === 404) loadStatus(); return; }
+  if (cur !== path) return;
+  $("free").textContent = size(j.free_kb * 1024) + " free of " + size(j.total_kb * 1024);
+  const ents = j.entries.filter(e => !e.name.endsWith(".part"))
+    .sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, {sensitivity: "base", numeric: true}));
+  const tb = $("list");
+  tb.innerHTML = "";
+  if (parts.length) {
+    const up = path.slice(0, path.lastIndexOf("/"));
+    tb.insertAdjacentHTML("beforeend", '<tr><td class="name" colspan="4"><a class="dir" data-up>..</a></td></tr>');
+    tb.querySelector("[data-up]").onclick = () => open(up);
+  }
+  if (!ents.length) tb.insertAdjacentHTML("beforeend", '<tr><td colspan="4" class="empty">Empty folder</td></tr>');
+  for (const e of ents) {
+    const p = join(path, e.name);
+    const tr = document.createElement("tr");
+    tr.innerHTML = '<td class="name"><a class="' + (e.dir ? "dir" : "") + '">' + esc(e.name) + (e.dir ? "/" : "") + "</a>" +
+      (e.ro ? ' <span style="color:var(--dim)">(read-only)</span>' : "") + "</td>" +
+      '<td class="n">' + (e.dir ? "" : size(e.size)) + '</td><td class="d">' + date(e.mtime) + "</td>" +
+      '<td class="a"><button data-a="mv">Rename</button> <button class="bad" data-a="rm">Delete</button></td>';
+    const a = tr.querySelector("a");
+    if (e.dir) a.onclick = () => open(p);
+    else { a.href = "/api/file?" + q({path: p}); a.setAttribute("download", e.name); }
+    tr.querySelector('[data-a="rm"]').onclick = () => remove(p, e);
+    tr.querySelector('[data-a="mv"]').onclick = () => rename(p, e);
+    tb.appendChild(tr);
+  }
+  if (j.truncated) say($("fmsg"), "Only the first " + ents.length + " entries are shown.");
+}
+
+async function remove(p, e) {
+  if (!confirm(e.dir ? "Delete the folder " + e.name + "? Only an empty folder can be deleted." : "Delete " + e.name + "?")) return;
+  try { await api("DELETE", "/api/file?" + q({path: p})); say($("fmsg"), "Deleted " + e.name, "ok"); }
+  catch (err) { say($("fmsg"), e.name + ": " + err.message, "err"); return; }
+  open(cur);
+}
+
+async function rename(p, e) {
+  const to = prompt("New name for " + e.name, e.name);
+  if (!to || to === e.name) return;
+  if (to.includes("/")) { say($("fmsg"), "The name can't contain /", "err"); return; }
+  try { await api("POST", "/api/rename?" + q({from: p, to: join(cur, to)})); }
+  catch (err) { say($("fmsg"), e.name + ": " + err.message, "err"); return; }
+  open(cur);
+}
+
+$("mkdir").onclick = async () => {
+  if (!cur) return;
+  const name = prompt("Name of the new folder");
+  if (!name) return;
+  try { await api("POST", "/api/mkdir?" + q({path: join(cur, name)})); }
+  catch (err) { say($("fmsg"), name + ": " + err.message, "err"); return; }
+  open(cur);
+};
+$("reload").onclick = () => loadStatus().then(() => cur && open(cur));
+
+// XHR, for the upload progress bar
+function send(method, url, file, bar) {
+  return new Promise((ok, fail) => {
+    const x = new XMLHttpRequest();
+    x.open(method, url);
+    x.upload.onprogress = ev => { if (ev.lengthComputable) bar.value = ev.loaded / ev.total; };
+    x.onload = () => {
+      let j = {};
+      try { j = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status >= 200 && x.status < 300) ok(j);
+      else { const e = new Error(j.error || ("HTTP " + x.status)); e.status = x.status; fail(e); }
+    };
+    x.onerror = () => fail(new Error("the connection broke off"));
+    x.send(file);
+  });
+}
+
+function job(where, name) {
+  const d = document.createElement("div");
+  d.className = "job";
+  d.innerHTML = '<span class="nm"></span><progress max="1" value="0"></progress><span class="st"></span>';
+  d.querySelector(".nm").textContent = name;
+  where.appendChild(d);
+  return {bar: d.querySelector("progress"), st: t => { d.querySelector(".st").textContent = t; }, done: () => setTimeout(() => d.remove(), 4000)};
+}
+
+let queue = Promise.resolve();
+function upload(files) {
+  if (!cur) { say($("fmsg"), "No disk to upload to.", "err"); return; }
+  const dir = cur;
+  for (const f of files) {
+    const j = job($("jobs"), f.name);
+    j.st("waiting");
+    queue = queue.then(async () => {
+      const path = join(dir, f.name);
+      j.st("sending");
+      try {
+        try { await send("PUT", "/api/file?" + q({path}), f, j.bar); }
+        catch (e) {
+          if (e.message !== "exists") throw e;
+          if (!confirm(f.name + " is already there. Replace it?")) { j.st("skipped"); j.done(); return; }
+          await send("PUT", "/api/file?" + q({path, overwrite: 1}), f, j.bar);
+        }
+        j.bar.value = 1; j.st("done");
+      } catch (e) { j.st(""); say($("fmsg"), f.name + ": " + e.message, "err"); }
+      j.done();
+      if (cur === dir) open(dir);
+    });
+  }
+}
+$("pick").onchange = e => { upload([...e.target.files]); e.target.value = ""; };
+const drop = $("drop");
+drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); upload([...e.dataTransfer.files]); };
+document.body.ondragover = e => e.preventDefault();
+document.body.ondrop = e => { e.preventDefault(); if (e.target !== drop) upload([...e.dataTransfer.files]); };
+
+/* ------------------------------------------------------------- updates */
+function waitForRestart(expect) {
+  say($("umsg"), "Restarting… the page comes back when the board is on WiFi again.");
+  const started = Date.now();
+  const poll = async () => {
+    try {
+      await new Promise(r => setTimeout(r, 2500));
+      const s = await api("GET", "/api/status");
+      if (s.uptime > (Date.now() - started) / 1000 + 5) throw new Error("not restarted yet");
+      await loadStatus();
+      if (expect && s.version !== expect)
+        say($("umsg"), "The board is running " + s.version + ", not " + expect + ": the new firmware did not start and was rolled back.", "err");
+      else
+        say($("umsg"), "Running " + s.version + (s.pending ? ". It stays on trial for 30 s online, then it is kept." : "."), "ok");
+    } catch (e) {
+      if (Date.now() - started < 6 * 60000) return poll();
+      say($("umsg"), "The board didn't come back within 6 minutes. Check its display or the serial log.", "err");
+    }
+  };
+  poll();
+}
+
+$("fwpick").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  if (!confirm("Install " + f.name + " and restart the board?\nDon't use the Atari until it is back.")) return;
+  const j = job($("ujobs"), f.name);
+  j.st("sending");
+  say($("umsg"), "");
+  try {
+    const r = await send("POST", "/api/update/firmware", f, j.bar);
+    j.st("written"); j.done();
+    waitForRestart(r.version);
+  } catch (err) { j.st(""); j.done(); say($("umsg"), err.message, "err"); }
+};
+
+$("atpick").onchange = async e => {
+  const files = [...e.target.files]; e.target.value = "";
+  for (const f of files) {
+    const name = f.name.toLowerCase();
+    if (name !== "hng.boot" && name !== "menu.xex") { say($("umsg"), f.name + ": only hng.boot and menu.xex go here.", "err"); continue; }
+    const j = job($("ujobs"), f.name);
+    try { await send("POST", "/api/update/atari?" + q({name}), f, j.bar); j.st("installed"); say($("umsg"), f.name + " installed. The Atari uses it at its next boot.", "ok"); }
+    catch (err) { j.st(""); say($("umsg"), f.name + ": " + err.message, "err"); }
+    j.done();
+  }
+  loadStatus();
+};
+
+$("prev").onclick = async () => {
+  if (!confirm("Restart into firmware " + status.other_version + "?")) return;
+  try { await api("POST", "/api/previous"); waitForRestart(status.other_version); }
+  catch (err) { say($("umsg"), err.message, "err"); }
+};
+$("restart").onclick = async () => {
+  if (!confirm("Restart the board?")) return;
+  try { await api("POST", "/api/restart"); waitForRestart(null); }
+  catch (err) { say($("umsg"), err.message, "err"); }
+};
+
+loadStatus().catch(e => say($("fmsg"), e.message, "err"));
+setInterval(() => loadStatus().catch(() => {}), 10000);
+</script>
+</body>
+</html>

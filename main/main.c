@@ -6,9 +6,12 @@
  * APE clock ($45) and answers FujiNet's network setup commands ($70).
  */
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "fujinet.h"
 #include "netwifi.h"
 #include "ng.h"
@@ -19,6 +22,7 @@
 #include "pclink.h"
 #include "sio.h"
 #include "status.h"
+#include "webui.h"
 #if CONFIG_PCL_STORAGE_USB
 #include "ufidisk.h"
 #include "usbdisk.h"
@@ -32,6 +36,47 @@
 #define SYNC_IDLE_US (2 * 1000 * 1000)
 
 static const char *TAG = "main";
+
+/*
+ * Resets the board did to itself (a crash, a watchdog, a brownout), counted in
+ * RTC memory across them. After two in a row WiFi is not started, so SIO, the
+ * disks and the display keep working whatever WiFi does. A power cycle or a
+ * minute up clears the count; a changed WIFI.TXT starts WiFi anyway.
+ */
+#define RESET_MAGIC 0x5043524Cu
+#define RESETS_HOLD_WIFI 2
+#define STABLE_AFTER_S 60
+static RTC_NOINIT_ATTR uint32_t s_reset_magic, s_bad_resets;
+static const char *s_reset_text; // what reset the board, NULL after a normal start
+
+static bool count_resets(void)
+{
+    esp_reset_reason_t r = esp_reset_reason();
+    switch (r) {
+        case ESP_RST_PANIC:
+            s_reset_text = "crash";
+            break;
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+            s_reset_text = "watchdog";
+            break;
+        case ESP_RST_BROWNOUT:
+            s_reset_text = "brownout";
+            break;
+        default:
+            s_reset_text = NULL;
+    }
+    if (s_reset_magic != RESET_MAGIC || s_reset_text == NULL) {
+        s_reset_magic = RESET_MAGIC;
+        s_bad_resets = 0;
+    }
+    if (s_reset_text) {
+        s_bad_resets++;
+        ESP_LOGW(TAG, "reset by %s (%lu in a row)", s_reset_text, (unsigned long)s_bad_resets);
+    }
+    return s_bad_resets < RESETS_HOLD_WIFI;
+}
 
 static void storage_led(bool on)
 {
@@ -71,6 +116,8 @@ static void storage_changed(bool mounted, const char *mount_point)
         return;
     }
     // set/reset_link take the PCLINK lock themselves, so a running SIO command finishes first
+    if (!mounted)
+        webui_volume_changed(false, mount_point, unit); // closes a web transfer to it first
     if (mounted) {
         pclink_set_link(unit, mount_point);
         ng_set_unit(unit, mount_point);
@@ -82,8 +129,30 @@ static void storage_changed(bool mounted, const char *mount_point)
         ng_reset_unit(unit);
     }
     s_unit_mount[unit] = mounted ? mount_point : NULL;
+    if (mounted)
+        webui_volume_changed(true, mount_point, unit);
     storage_led(s_unit_mount[1] || s_unit_mount[2]);
     ESP_LOGI(TAG, "PCL%d: %s", unit, mounted ? mount_point : "unlinked");
+}
+
+// A WIFI.TXT saved to the root of a disk from the web page is read like one saved through H:
+static void web_file_written(const char *path)
+{
+    const char *name = strrchr(path, '/');
+    if (name == NULL || strcasecmp(name + 1, NETWIFI_CONFIG_FILE) != 0)
+        return;
+    for (int u = 1; u <= UNITS; u++) {
+        const char *m = s_unit_mount[u];
+        if (m && strlen(m) == (size_t)(name - path) && strncmp(path, m, name - path) == 0)
+            s_wifi_from[u] = m;
+    }
+}
+
+// Before a restart into new firmware, what the Atari wrote goes to the disks
+static void web_before_restart(void)
+{
+    pclink_sync();
+    ng_sync();
 }
 
 #if CONFIG_PCL_STORAGE_SD
@@ -170,6 +239,10 @@ static void line_task(void *arg)
             }
         }
 
+        webui_tick();
+        if (tick == STABLE_AFTER_S)
+            s_bad_resets = 0;
+
         int64_t busy;
         const char *t = sio_busy_trace(&busy);
         if (t)
@@ -181,7 +254,8 @@ static void line_task(void *arg)
 /*
  * The 128x64 display, 16 x 8 characters:
  *   0  PCL+NG D1:on       title, inverse; D1: boot of the H: handler
- *   1  1:stick 2:floppy   what each unit (PCL1:/H1:, PCL2:/H2:) serves
+ *   1  1:stick 2:floppy   what each unit (PCL1:/H1:, PCL2:/H2:) serves,
+ *                         and for 2 s in 8 the web page's IP address
  *   2  Atari on  14:05    Atari power, and the time once WiFi has set it
  *                         (SIO commands seen until then, or WiFi's state)
  *   3  H1   READ    OK    unit, last operation and its result
@@ -222,9 +296,15 @@ static void show_file(const char *name)
 
 static void display_task(void *arg)
 {
-    for (;;) {
+    for (unsigned tick = 0;; tick++) {
         oled_line(0, true, "PCL+NG D1:%-6s", !ng_boot_setting() ? "off" : ng_boot_image_present() ? "on" : "no img");
-        oled_line(1, false, "1:%-6s2:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
+        // Every 8 s, the web page's address for 2 s
+        char ip[16];
+        strlcpy(ip, webui_address(), sizeof(ip));
+        if (ip[0] && tick % 40 >= 30)
+            oled_line(1, false, "%s", ip);
+        else
+            oled_line(1, false, "1:%-6s2:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
 
         uint32_t edges;
         size_t rx;
@@ -238,6 +318,12 @@ static void display_task(void *arg)
             struct tm tm;
             localtime_r(&now, &tm);
             oled_line(2, false, "Atari %-3s  %02d:%02d", power, tm.tm_hour, tm.tm_min);
+        } else if (wifi == NETWIFI_HELD) {
+            oled_line(2, false, "Atari %-3s %6s", power, "nowifi");
+        } else if (netwifi_problem() != NETWIFI_OK) {
+            netwifi_problem_t p = netwifi_problem();
+            oled_line(2, false, "Atari %-3s %6s", power,
+                      p == NETWIFI_PASSWORD ? "pass?" : p == NETWIFI_NO_NETWORK ? "no net" : "wifi!");
         } else if (wifi == NETWIFI_CONNECTING || wifi == NETWIFI_CONNECTED) {
             oled_line(2, false, "Atari %-3s %6s", power, wifi == NETWIFI_CONNECTED ? "time.." : "wifi..");
         } else {
@@ -247,7 +333,16 @@ static void display_task(void *arg)
         status_t st;
         status_get(&st);
         if (st.seq == 0) {
-            oled_line(3, false, "%s", "idle");
+            // After a reset the board did to itself, what it was, for a while
+            netwifi_problem_t p = netwifi_problem();
+            if (p != NETWIFI_OK)
+                oled_line(3, false, "%s", p == NETWIFI_PASSWORD     ? "WiFi: password?"
+                                          : p == NETWIFI_NO_NETWORK ? "WiFi: no network"
+                                                                    : "WiFi: can't join");
+            else if (s_reset_text && tick < 5 * 60 * 5)
+                oled_line(3, false, "reset: %s", s_reset_text);
+            else
+                oled_line(3, false, "%s", "idle");
             show_file("");
             oled_line(6, false, "%s", "");
             oled_bar(7, 0, 0);
@@ -324,14 +419,15 @@ void app_main(void)
         nvs_flash_init();
     }
 
-    // WiFi's tasks and interrupts go on this core (0), away from SIO
-    netwifi_init();
+    bool wifi = count_resets();
 
     pclink_init();
     ng_init();
     ng_files_init();
 
     bool display = oled_init(CONFIG_PCL_PIN_OLED_SDA, CONFIG_PCL_PIN_OLED_SCL) == ESP_OK;
+    if (display)
+        oled_line(0, true, "%-16s", "PCL+NG starting");
 
     sio_pins_t sio = {
         .tx = CONFIG_PCL_PIN_SIO_TX,
@@ -360,6 +456,12 @@ void app_main(void)
     ESP_ERROR_CHECK(sdcard_init(&sd));
     xTaskCreatePinnedToCore(card_task, "card", 4096, NULL, 5, NULL, 0);
 #endif
+
+    // WiFi last, once SIO, the disks and the display are set up. Its tasks and
+    // interrupts go on this core (0), away from SIO.
+    netwifi_init(wifi);
+    static const webui_config_t web = {.file_written = web_file_written, .before_restart = web_before_restart};
+    webui_init(&web);
 
     xTaskCreatePinnedToCore(line_task, "lines", 4096, NULL, 3, NULL, 0);
     if (display)

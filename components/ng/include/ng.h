@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "sio.h"
 
@@ -39,6 +40,11 @@ void ng_files_init(void);
 // Copies hng.boot / menu.xex from the root of a newly mounted volume into
 // flash when they differ, then reloads them.
 void ng_files_update_from(const char *mount_point);
+// Puts a new hng.boot or menu.xex into flash (from the web page) and reloads
+// it. Returns NULL when done, else why not.
+const char *ng_files_install(const char *name, const uint8_t *data, size_t len);
+// The sizes of the loaded boot image (padded to sectors) and menu, 0 when none.
+void ng_files_info(size_t *boot_len, size_t *menu_len);
 
 // D1: boot of the handler. Answers only when the setting is on (kept in NVS,
 // so a real drive or SDX can boot instead) and a boot image was loaded.

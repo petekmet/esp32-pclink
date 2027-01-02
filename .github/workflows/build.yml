@@ -36,7 +36,7 @@ jobs:
         run: |
           mkdir dist
           cd build
-          cp esp32-pclink.bin bootloader/bootloader.bin partition_table/partition-table.bin atari.bin ../dist/
+          cp esp32-pclink.bin bootloader/bootloader.bin partition_table/partition-table.bin ota_data_initial.bin atari.bin ../dist/
           python3 - <<'PY' > ../dist/flash-offsets.txt
           import json
           a = json.load(open("flasher_args.json"))
