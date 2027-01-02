@@ -1,5 +1,5 @@
 menu "PCLINK board"
-    comment "Defaults match the ESP32-S3-N16R8 perfboard carrier; -1 means not connected"
+    comment "Defaults match the ESP32-S3-N16R8 carriers (perfboard and routed PCB); -1 means not connected"
 
     choice PCL_STORAGE
         prompt "PCL1: storage"
@@ -23,8 +23,20 @@ menu "PCLINK board"
         int "SIO COMMAND"
         default 6
     config PCL_PIN_SIO_PROC
-        int "SIO PROCEED (held idle)"
-        default -1
+        int "SIO PROCEED (pin 9)"
+        default 16
+        help
+            GPIO for SIO PROCEED, which a device pulls low to tell the Atari it
+            has something to say (FujiNet's N: device waits on it). The routed
+            carrier board wires GPIO16 to an NPN on pin 9. On a board with
+            nothing on this GPIO the pin just sits low. -1 = not connected.
+    config PCL_SIO_PROC_INVERT
+        bool "PROCEED goes through an inverting NPN stage"
+        default y
+        help
+            y: push-pull, GPIO high turns the NPN on and pulls PROCEED low
+            (asserted); idles low. n: the GPIO is wired straight to the line,
+            open drain, low = asserted, idles released (high).
     config PCL_PIN_SIO_INT
         int "SIO INTERRUPT (held idle)"
         default -1

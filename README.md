@@ -58,6 +58,7 @@ ESP32-S3-N16R8 (16 MB flash, 8 MB PSRAM) on a perfboard carrier. The USB host po
 | SIO DATA IN (ESP TX, UART2, through an inverting NPN) | 7 |
 | SIO DATA OUT (ESP RX, UART2) | 15 |
 | SIO COMMAND | 6 |
+| SIO PROCEED (pin 9, through an inverting NPN on the routed carrier; unused on the perfboard) | 16 |
 | Atari power sense (SIO +5V through a divider) | 9 |
 | OLED SSD1306 128x64 SDA / SCL (3.3V) | 1 / 2 |
 | BOOT button: `D1:` boot on/off | 0 |

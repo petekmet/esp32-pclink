@@ -9,11 +9,12 @@ typedef struct {
     gpio_num_t tx;    // to SIO DATA IN
     gpio_num_t rx;    // from SIO DATA OUT
     gpio_num_t cmd;   // SIO COMMAND, active low
-    gpio_num_t proc;  // PROCEED, held released
+    gpio_num_t proc;  // PROCEED, released until sio_proceed(true)
     gpio_num_t intr;  // INTERRUPT, held released
     gpio_num_t cki;   // CLOCK IN, held released
     gpio_num_t led;   // activity LED, active low, or GPIO_NUM_NC
     bool tx_invert;   // DATA IN driven through an inverting stage (NPN open collector)
+    bool proc_invert; // PROCEED driven through an inverting stage: push-pull, high = asserted
 } sio_pins_t;
 
 typedef struct {
@@ -54,6 +55,12 @@ bool sio_recv_frame(uint8_t *data, size_t len);
 // ACK/NAK for a received data frame.
 void sio_data_ack(void);
 void sio_data_nak(void);
+
+// PROCEED (SIO pin 9, active low on the bus): true pulls it low to tell the Atari
+// a device has data waiting (PIA CA1 interrupt), false releases it. Safe to call
+// from any task; does nothing when no PROCEED pin is configured.
+void sio_proceed(bool asserted);
+bool sio_proceed_asserted(void);
 
 // Line diagnostics: COMMAND falling edges seen so far, bytes waiting in the RX buffer,
 // and the current levels of COMMAND and DATA OUT.
