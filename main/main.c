@@ -320,6 +320,10 @@ static void display_task(void *arg)
             oled_line(2, false, "Atari %-3s  %02d:%02d", power, tm.tm_hour, tm.tm_min);
         } else if (wifi == NETWIFI_HELD) {
             oled_line(2, false, "Atari %-3s %6s", power, "nowifi");
+        } else if (netwifi_problem() != NETWIFI_OK) {
+            netwifi_problem_t p = netwifi_problem();
+            oled_line(2, false, "Atari %-3s %6s", power,
+                      p == NETWIFI_PASSWORD ? "pass?" : p == NETWIFI_NO_NETWORK ? "no net" : "wifi!");
         } else if (wifi == NETWIFI_CONNECTING || wifi == NETWIFI_CONNECTED) {
             oled_line(2, false, "Atari %-3s %6s", power, wifi == NETWIFI_CONNECTED ? "time.." : "wifi..");
         } else {
@@ -330,7 +334,12 @@ static void display_task(void *arg)
         status_get(&st);
         if (st.seq == 0) {
             // After a reset the board did to itself, what it was, for a while
-            if (s_reset_text && tick < 5 * 60 * 5)
+            netwifi_problem_t p = netwifi_problem();
+            if (p != NETWIFI_OK)
+                oled_line(3, false, "%s", p == NETWIFI_PASSWORD     ? "WiFi: password?"
+                                          : p == NETWIFI_NO_NETWORK ? "WiFi: no network"
+                                                                    : "WiFi: can't join");
+            else if (s_reset_text && tick < 5 * 60 * 5)
                 oled_line(3, false, "reset: %s", s_reset_text);
             else
                 oled_line(3, false, "%s", "idle");

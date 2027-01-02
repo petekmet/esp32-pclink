@@ -62,6 +62,7 @@ static int s_scan_count;
 static volatile netwifi_state_t s_state = NETWIFI_NOT_SET;
 static volatile bool s_scanning;
 static volatile bool s_time_valid;
+static volatile netwifi_problem_t s_problem;
 
 /* ------------------------------------------------------------------ NVS */
 
@@ -162,6 +163,26 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = data;
         bool was = s_state == NETWIFI_CONNECTED;
+        if (!was && s_state == NETWIFI_CONNECTING && !s_scanning) {
+            switch (d->reason) {
+                case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+                case WIFI_REASON_HANDSHAKE_TIMEOUT:
+                case WIFI_REASON_AUTH_FAIL:
+                case WIFI_REASON_AUTH_EXPIRE:
+                    s_problem = NETWIFI_PASSWORD;
+                    break;
+                case WIFI_REASON_NO_AP_FOUND:
+                case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+                case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+                case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD:
+                    s_problem = NETWIFI_NO_NETWORK;
+                    break;
+                case WIFI_REASON_ASSOC_LEAVE: // our own disconnect before a join
+                    break;
+                default:
+                    s_problem = NETWIFI_FAILED;
+            }
+        }
         if (s_state == NETWIFI_CONNECTED || s_state == NETWIFI_CONNECTING) {
             s_state = NETWIFI_CONNECTING;
             if (!s_scanning) {
@@ -178,6 +199,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = data;
         s_state = NETWIFI_CONNECTED;
+        s_problem = NETWIFI_OK;
         s_retry_ms = RETRY_FIRST_MS;
         ESP_LOGI(TAG, "connected, IP " IPSTR, IP2STR(&e->ip_info.ip));
         if (s_sntp_on)
@@ -218,6 +240,7 @@ static void join(const settings_t *s)
     wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     esp_timer_stop(s_retry_timer);
     s_retry_ms = RETRY_FIRST_MS;
+    s_problem = NETWIFI_OK; // new settings: no verdict until they fail
     s_state = NETWIFI_CONNECTING;
     esp_wifi_disconnect();
     esp_wifi_set_config(WIFI_IF_STA, &wc);
@@ -430,6 +453,11 @@ bool netwifi_scan_result(int index, char ssid[NETWIFI_SSID_MAX + 1], int8_t *rss
     strlcpy(ssid, (const char *)s_scan[index].ssid, NETWIFI_SSID_MAX + 1);
     *rssi = s_scan[index].rssi;
     return true;
+}
+
+netwifi_problem_t netwifi_problem(void)
+{
+    return s_state == NETWIFI_CONNECTING ? s_problem : NETWIFI_OK;
 }
 
 netwifi_state_t netwifi_state(void)

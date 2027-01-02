@@ -52,7 +52,16 @@ int netwifi_scan(void);
 // One result of the last scan; false when index is past the end.
 bool netwifi_scan_result(int index, char ssid[NETWIFI_SSID_MAX + 1], int8_t *rssi);
 
+typedef enum {
+    NETWIFI_OK,         // connected, or no failed attempt since the settings changed
+    NETWIFI_PASSWORD,   // the handshake failed: most often a wrong password, else a weak signal
+    NETWIFI_NO_NETWORK, // no access point with that name (or not in 2.4 GHz)
+    NETWIFI_FAILED,     // another reason
+} netwifi_problem_t;
+
 netwifi_state_t netwifi_state(void);
+// Why the last attempt to join failed, while it keeps trying.
+netwifi_problem_t netwifi_problem(void);
 bool netwifi_enabled(void);
 void netwifi_get_info(netwifi_info_t *info);
 

@@ -93,7 +93,7 @@ in an Atari-style 8x8 font:
 | --- | --- |
 | 0 | Title, inverse: whether `D1:` boots the H: handler (`on`, `off`, `no img`) |
 | 1 | What unit 1 and 2 serve (`PCL1:`/`H1:`, `PCL2:`/`H2:`): `stick`, `floppy`, `sd` or `-`; with WiFi, the web page's IP address for 2 s in every 8 |
-| 2 | Atari power, and the time once WiFi has set it (before that `wifi..` or `time..` while it connects, or the count of SIO commands seen without WiFi) |
+| 2 | Atari power, and the time once WiFi has set it (before that `wifi..` or `time..` while it connects, or the count of SIO commands seen without WiFi). While it can't join: `pass?` (the handshake failed: most often a wrong password in `WIFI.TXT`, sometimes a weak signal), `no net` (no network of that name on 2.4 GHz) or `wifi!`; `nowifi` when WiFi was held back after two resets |
 | 3 | The unit of the last operation (`PCL1`, `H2`, `D1`), the operation, and `OK`, `EOF` or the error (`E170`) |
 | 4-5 | The file or folder it was about: the folder above the name when it doesn't fit one line |
 | 6-7 | Position and length in the open file, and the same as a bar |
