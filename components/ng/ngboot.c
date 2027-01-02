@@ -11,6 +11,8 @@
 
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "ng.h"
 #include "ng_int.h"
 #include "nvs.h"
@@ -38,6 +40,7 @@ static size_t s_boot_len;
 static uint8_t *s_menu;
 static size_t s_menu_len;
 static bool s_boot_on = CONFIG_PCL_NG_BOOT_DEFAULT;
+static SemaphoreHandle_t s_files_lock;
 
 static uint8_t *read_file(const char *path, size_t *len)
 {
@@ -100,6 +103,7 @@ static void load(void)
 
 void ng_files_init(void)
 {
+    s_files_lock = xSemaphoreCreateMutex();
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
         uint8_t on;
@@ -123,13 +127,37 @@ void ng_files_init(void)
     load();
 }
 
+// update_one() and ng_files_install() both write the partition, under s_files_lock
+
+// Replaces name in flash with data, through a temporary file so a reset
+// halfway keeps the old one. Call with s_files_lock held.
+static bool write_flash_file(const char *name, const uint8_t *data, size_t len)
+{
+    char dst[48];
+    snprintf(dst, sizeof(dst), NG_FLASH_MOUNT "/%s", name);
+    const char *tmp = NG_FLASH_MOUNT "/new.tmp";
+
+    bool ok = false;
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+        ok = fwrite(data, 1, len, f) == len;
+        ok = fclose(f) == 0 && ok;
+    }
+    if (ok) {
+        unlink(dst);
+        ok = rename(tmp, dst) == 0;
+    } else {
+        unlink(tmp);
+    }
+    return ok;
+}
+
 // Copies name from the root of mount_point into flash if it differs
 static bool update_one(const char *mount_point, const char *name)
 {
-    char src[48], dst[48], tmp[48];
+    char src[48], dst[48];
     snprintf(src, sizeof(src), "%s/%s", mount_point, name);
     snprintf(dst, sizeof(dst), NG_FLASH_MOUNT "/%s", name);
-    snprintf(tmp, sizeof(tmp), NG_FLASH_MOUNT "/new.tmp");
 
     size_t len, have_len = 0;
     uint8_t *data = read_file(src, &len);
@@ -143,17 +171,8 @@ static bool update_one(const char *mount_point, const char *name)
         return false;
     }
 
-    bool ok = false;
-    FILE *f = fopen(tmp, "wb");
-    if (f) {
-        ok = fwrite(data, 1, len, f) == len;
-        ok = fclose(f) == 0 && ok;
-    }
+    bool ok = write_flash_file(name, data, len);
     free(data);
-    if (ok) {
-        unlink(dst);
-        ok = rename(tmp, dst) == 0;
-    }
     if (ok)
         ESP_LOGI(TAG, "%s copied to flash (%u bytes)", src, (unsigned)len);
     else
@@ -165,10 +184,48 @@ void ng_files_update_from(const char *mount_point)
 {
     if (!s_mounted)
         return;
+    xSemaphoreTake(s_files_lock, portMAX_DELAY);
     bool changed = update_one(mount_point, NG_BOOT_FILE);
     changed |= update_one(mount_point, NG_MENU_FILE);
     if (changed)
         load();
+    xSemaphoreGive(s_files_lock);
+}
+
+const char *ng_files_install(const char *name, const uint8_t *data, size_t len)
+{
+    bool boot = strcmp(name, NG_BOOT_FILE) == 0;
+    if (!boot && strcmp(name, NG_MENU_FILE) != 0)
+        return "only " NG_BOOT_FILE " and " NG_MENU_FILE " go into flash";
+    if (!s_mounted)
+        return "the flash partition is not mounted";
+    if (len == 0 || len > MAX_FILE)
+        return "file is empty or larger than 64 KB";
+    if (boot) {
+        size_t sectors = data[1] ? data[1] : 256;
+        if (len < 6 || len > sectors * SECTOR)
+            return NG_BOOT_FILE " is not a boot record";
+    } else if (len < 6 || data[0] != 0xFF || data[1] != 0xFF) {
+        return NG_MENU_FILE " is not an Atari executable (no $FFFF header)";
+    }
+
+    xSemaphoreTake(s_files_lock, portMAX_DELAY);
+    bool ok = write_flash_file(name, data, len);
+    if (ok)
+        load();
+    xSemaphoreGive(s_files_lock);
+    if (!ok)
+        return "writing the flash partition failed";
+    ESP_LOGI(TAG, "%s installed (%u bytes)", name, (unsigned)len);
+    return NULL;
+}
+
+void ng_files_info(size_t *boot_len, size_t *menu_len)
+{
+    pclink_lock();
+    *boot_len = s_boot_len;
+    *menu_len = s_menu_len;
+    pclink_unlock();
 }
 
 const uint8_t *ng_menu(size_t *len)

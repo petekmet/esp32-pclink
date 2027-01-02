@@ -10,6 +10,10 @@ drive are served over SIO at standard speed (19200 baud) in two ways at once:
 - **WiFi and a clock:** it keeps the time from the internet for file dates, the
   OLED and an APE-style clock (`$45`), and answers FujiNet's WiFi setup commands
   (`$70`). See [WiFi, clock and FujiNet](#wifi-clock-and-fujinet).
+- **A web page on the home network:** upload, download, rename and delete files
+  on the floppy and the stick from a browser, and update the firmware and the
+  handler files, so the board can stay closed in its case. See
+  [Web page and updates](#web-page-and-updates).
 
 ![The ESP32-S3 carrier with a Sony USB floppy drive and the 128x64 OLED](docs/board.jpg)
 
@@ -88,7 +92,7 @@ in an Atari-style 8x8 font:
 | Line | Shows |
 | --- | --- |
 | 0 | Title, inverse: whether `D1:` boots the H: handler (`on`, `off`, `no img`) |
-| 1 | What unit 1 and 2 serve (`PCL1:`/`H1:`, `PCL2:`/`H2:`): `stick`, `floppy`, `sd` or `-` |
+| 1 | What unit 1 and 2 serve (`PCL1:`/`H1:`, `PCL2:`/`H2:`): `stick`, `floppy`, `sd` or `-`; with WiFi, the web page's IP address for 2 s in every 8 |
 | 2 | Atari power, and the time once WiFi has set it (before that `wifi..` or `time..` while it connects, or the count of SIO commands seen without WiFi) |
 | 3 | The unit of the last operation (`PCL1`, `H2`, `D1`), the operation, and `OK`, `EOF` or the error (`E170`) |
 | 4-5 | The file or folder it was about: the folder above the name when it doesn't fit one line |
@@ -165,6 +169,49 @@ These were written from the protocol as FujiNet's firmware answers it
 the UART interrupt are kept on separate cores: WiFi on core 0, SIO and its UART
 on core 1.
 
+## Web page and updates
+
+Once WiFi has connected, the board serves a page at **http://esp32-pclink.local/**
+(mDNS; or its IP address, which the OLED shows on line 1 for 2 s in every 8, and
+the serial log prints). It has no password, so use it on a home network only.
+
+**Files:** one tab for each disk (the stick and the floppy in the drive). Open
+folders, download a file by clicking it, upload files with the button or by
+dropping them on the page, make folders, rename and delete. Uploads go to a
+`<name>.part` file first and replace the old file only when complete, so a broken
+upload leaves the old one as it was. A `WIFI.TXT` uploaded to the root of a disk
+is read as if it had been saved through `H:`.
+
+The Atari can keep using the same disk meanwhile: the page reads and writes in
+4 KB pieces under the same lock as the SIO handlers, so commands from the Atari
+get in between (both go slower while the floppy is busy). FatFs' file lock
+(`CONFIG_FATFS_FS_LOCK`) makes a delete, rename or overwrite of a file that the
+Atari has open fail with "the Atari has it open" instead of breaking it. If the
+disk is taken out during a transfer, the transfer stops and the page says so.
+
+**Firmware:** *Install firmware* takes `esp32-pclink.bin` from a release (or
+`build/esp32-pclink.bin`). It is checked (an esp32-pclink image for the ESP32-S3,
+hash intact), written to the app slot not running, and the board restarts into
+it. The new firmware is on trial: it is kept once it has been up for 30 s with
+WiFi connected and the page served. If it resets before that (a crash, the
+watchdog) the bootloader starts the old one again, and if it runs but can't get
+on the network within 5 minutes it rolls itself back. *Go back to ...* restarts
+into the firmware in the other slot. The Atari should not be used during the
+upload: writing the flash pauses both cores for moments, which can break an SIO
+transfer.
+
+**hng.boot and menu.xex:** *Install hng.boot / menu.xex* takes the files from a
+pclink-ng release and puts them in the `atari` flash partition; the Atari uses
+them at its next boot. A stick with these files in its root still updates them
+too, as before.
+
+**Moving to this version** needs one flash over USB, because the partition table
+changes to two app slots (`ota_0`, `ota_1`) and the bootloader gets rollback:
+`idf.py -p /dev/ttyACM0 flash` (or the release files at the offsets in
+`flash-offsets.txt`, including `ota_data_initial.bin`). NVS stays where it was, so
+the WiFi settings and the `D1:` boot setting are kept. After that, every update
+can go through the page.
+
 ## Build and flash
 
 ESP-IDF v6.1, for example in Docker:
@@ -189,8 +236,9 @@ To try a handler you built yourself, point the build at its folder:
 release, change the version and the hashes (from the release's `SHA256SUMS`) in
 `cmake/pclink_ng.cmake`.
 
-`write-flash 0x10000 build/esp32-pclink.bin` updates just the app and keeps the
-handler files in flash.
+Once this firmware is on the board, updates go through the web page (see
+above). Over USB, `idf.py flash` still works at any time; it starts from `ota_0`
+again.
 
 GitHub Actions builds every push and pull request; a `v*` tag publishes the
 flash files (with `flash-offsets.txt`) as a release.
@@ -202,7 +250,7 @@ flash files (with `flash-offsets.txt`) as a release.
 | `cmake/pclink_ng.cmake` | Pins the pclink-ng release whose `hng.boot` and `menu.xex` go into flash |
 | `main/main.c` | Starts SIO and storage, assigns units as devices mount, the OLED, the BOOT button |
 | `main/Kconfig.projbuild` | Board pins and options ("PCLINK board") |
-| `partitions.csv` | App, NVS and the `atari` FAT partition for the handler files |
+| `partitions.csv` | Two app slots for updates, NVS and the `atari` FAT partition for the handler files |
 | `components/sio` | SIO bus: command frames on the COMMAND edge, ACK/NAK/COMPLETE, data frames, several device ids |
 | `components/usbdisk` | USB flash stick (Bulk-Only), mounted at `/usb` |
 | `components/ufidisk` | USB floppy (UFI over CBI, TEAC 0644:0000), mounted at `/fd`, disk change by polling |
@@ -211,6 +259,7 @@ flash files (with `flash-offsets.txt`) as a release.
 | `components/ng` | pclink-ng, device `$6E`: paths and long names, XIO, xexfix for the menu's loader, and the `D1:` boot disk |
 | `components/sdcard` | SD card over SPI (SD builds only) |
 | `components/oled` | SSD1306 128x64 display, Atari-style 8x8 font |
+| `components/webui` | The web page: file manager, firmware and handler-file updates, rollback, mDNS |
 | `components/status` | The last SIO operation, as the handlers report it, for the display |
 | `tools/atari_font.py` | Draws the font, or converts an Atari `.fnt` character set |
 

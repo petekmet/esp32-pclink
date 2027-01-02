@@ -6,6 +6,7 @@
  * APE clock ($45) and answers FujiNet's network setup commands ($70).
  */
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -19,6 +20,7 @@
 #include "pclink.h"
 #include "sio.h"
 #include "status.h"
+#include "webui.h"
 #if CONFIG_PCL_STORAGE_USB
 #include "ufidisk.h"
 #include "usbdisk.h"
@@ -71,6 +73,8 @@ static void storage_changed(bool mounted, const char *mount_point)
         return;
     }
     // set/reset_link take the PCLINK lock themselves, so a running SIO command finishes first
+    if (!mounted)
+        webui_volume_changed(false, mount_point, unit); // closes a web transfer to it first
     if (mounted) {
         pclink_set_link(unit, mount_point);
         ng_set_unit(unit, mount_point);
@@ -82,8 +86,30 @@ static void storage_changed(bool mounted, const char *mount_point)
         ng_reset_unit(unit);
     }
     s_unit_mount[unit] = mounted ? mount_point : NULL;
+    if (mounted)
+        webui_volume_changed(true, mount_point, unit);
     storage_led(s_unit_mount[1] || s_unit_mount[2]);
     ESP_LOGI(TAG, "PCL%d: %s", unit, mounted ? mount_point : "unlinked");
+}
+
+// A WIFI.TXT saved to the root of a disk from the web page is read like one saved through H:
+static void web_file_written(const char *path)
+{
+    const char *name = strrchr(path, '/');
+    if (name == NULL || strcasecmp(name + 1, NETWIFI_CONFIG_FILE) != 0)
+        return;
+    for (int u = 1; u <= UNITS; u++) {
+        const char *m = s_unit_mount[u];
+        if (m && strlen(m) == (size_t)(name - path) && strncmp(path, m, name - path) == 0)
+            s_wifi_from[u] = m;
+    }
+}
+
+// Before a restart into new firmware, what the Atari wrote goes to the disks
+static void web_before_restart(void)
+{
+    pclink_sync();
+    ng_sync();
 }
 
 #if CONFIG_PCL_STORAGE_SD
@@ -170,6 +196,8 @@ static void line_task(void *arg)
             }
         }
 
+        webui_tick();
+
         int64_t busy;
         const char *t = sio_busy_trace(&busy);
         if (t)
@@ -181,7 +209,8 @@ static void line_task(void *arg)
 /*
  * The 128x64 display, 16 x 8 characters:
  *   0  PCL+NG D1:on       title, inverse; D1: boot of the H: handler
- *   1  1:stick 2:floppy   what each unit (PCL1:/H1:, PCL2:/H2:) serves
+ *   1  1:stick 2:floppy   what each unit (PCL1:/H1:, PCL2:/H2:) serves,
+ *                         and for 2 s in 8 the web page's IP address
  *   2  Atari on  14:05    Atari power, and the time once WiFi has set it
  *                         (SIO commands seen until then, or WiFi's state)
  *   3  H1   READ    OK    unit, last operation and its result
@@ -222,9 +251,15 @@ static void show_file(const char *name)
 
 static void display_task(void *arg)
 {
-    for (;;) {
+    for (unsigned tick = 0;; tick++) {
         oled_line(0, true, "PCL+NG D1:%-6s", !ng_boot_setting() ? "off" : ng_boot_image_present() ? "on" : "no img");
-        oled_line(1, false, "1:%-6s2:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
+        // Every 8 s, the web page's address for 2 s
+        char ip[16];
+        strlcpy(ip, webui_address(), sizeof(ip));
+        if (ip[0] && tick % 40 >= 30)
+            oled_line(1, false, "%s", ip);
+        else
+            oled_line(1, false, "1:%-6s2:%s", unit_name(s_unit_mount[1]), unit_name(s_unit_mount[2]));
 
         uint32_t edges;
         size_t rx;
@@ -326,6 +361,8 @@ void app_main(void)
 
     // WiFi's tasks and interrupts go on this core (0), away from SIO
     netwifi_init();
+    static const webui_config_t web = {.file_written = web_file_written, .before_restart = web_before_restart};
+    webui_init(&web);
 
     pclink_init();
     ng_init();

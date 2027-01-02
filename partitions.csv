@@ -1,7 +1,13 @@
-# Name,   Type, SubType, Offset,  Size
-nvs,      data, nvs,     0x9000,  0x6000
-phy_init, data, phy,     0xf000,  0x1000
-factory,  app,  factory, 0x10000, 4M
+# Name,   Type, SubType, Offset,   Size
+# Two app slots for updates over WiFi (the web page writes the one not
+# running; the bootloader goes back if the new one doesn't start). NVS keeps
+# its place, so the settings survive the move from the one-slot table.
+nvs,      data, nvs,     0x9000,   0x6000
+otadata,  data, ota,     0xf000,   0x2000
+phy_init, data, phy,     0x11000,  0x1000
+ota_0,    app,  ota_0,   0x20000,  4M
+ota_1,    app,  ota_1,   0x420000, 4M
 # H: handler boot image and menu (hng.boot, menu.xex) from the pinned pclink-ng
-# release (cmake/pclink_ng.cmake), FAT with wear levelling, written by idf.py flash
-atari,    data, fat,     ,        1M
+# release (cmake/pclink_ng.cmake), FAT with wear levelling, written by idf.py
+# flash; the web page can replace the files in it
+atari,    data, fat,     0x820000, 1M

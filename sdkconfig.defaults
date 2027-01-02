@@ -30,3 +30,14 @@ CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
 # WiFi and lwIP buffers in PSRAM when internal RAM runs short
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# Updates over WiFi: new firmware runs on trial and the bootloader goes back
+# to the old one if it resets before it is confirmed (components/webui)
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# The web page and the Atari share the disks: FatFs refuses to delete, rename
+# or overwrite a file that is open (2 x 18 files + folders on the disks)
+CONFIG_FATFS_FS_LOCK=48
+CONFIG_HTTPD_MAX_URI_LEN=1024
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+# mDNS (esp32-pclink.local) without its console commands; the build is minimal
+CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
